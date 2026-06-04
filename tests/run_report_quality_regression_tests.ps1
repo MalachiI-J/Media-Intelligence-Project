@@ -158,6 +158,7 @@ Assert-NotMatches -Text $repaired -Pattern "(?i)provided text appears|document o
 
 $tables = New-ProgrammaticTablesMarkdown -AnalysisJson $analysis
 Assert-Matches -Text $tables -Pattern "(?im)^##\s*What Changed Since Yesterday\b" -Message "What Changed Since Yesterday subsection missing from programmatic tables."
+Assert-Matches -Text $tables -Pattern "(?im)^###\s*Key Changes\b" -Message "Daily change comparison key-change summary missing."
 Assert-Matches -Text $tables -Pattern "Iran Diplomacy and Gulf Energy Risk" -Message "Daily change comparison did not include the fixture narrative."
 Assert-Matches -Text $tables -Pattern "(?im)^#\s*6\.\s*Coverage Density and Source Comparison\b" -Message "Coverage Density section missing from programmatic tables."
 Assert-Matches -Text $tables -Pattern "(?im)^#\s*7\.\s*Topic and Entity Intelligence\b" -Message "Topic and Entity Intelligence section missing from programmatic tables."

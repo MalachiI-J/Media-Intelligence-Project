@@ -3359,18 +3359,43 @@ function New-DailyChangeMarkdown {
   $note = Get-ObjectValue -Object $DailyChange -Name "note"
   $lines.Add("Comparison basis: $previousDate to $currentDate. $note")
   $lines.Add("")
+  $newRows = @(Get-ObjectValue -Object $DailyChange -Name "new_narratives")
+  $continuingRows = @(Get-ObjectValue -Object $DailyChange -Name "continuing_narratives")
+  $decliningRows = @(Get-ObjectValue -Object $DailyChange -Name "declining_narratives")
+  $sourceRows = @(Get-ObjectValue -Object $DailyChange -Name "source_behavior_changes")
+  $entityRows = @(Get-ObjectValue -Object $DailyChange -Name "entity_changes")
+
+  $newText = if ($newRows.Count -gt 0) { (@($newRows | Select-Object -First 2 | ForEach-Object { Get-ObjectValue -Object $_ -Name "narrative" }) -join "; ") } else { "No newly promoted narratives." }
+  $continuingText = if ($continuingRows.Count -gt 0) { (@($continuingRows | Select-Object -First 2 | ForEach-Object { Get-ObjectValue -Object $_ -Name "narrative" }) -join "; ") } else { "No continuing narratives were strongly matched by the current quality gates." }
+  $decliningText = if ($decliningRows.Count -gt 0) { (@($decliningRows | Select-Object -First 2 | ForEach-Object { Get-ObjectValue -Object $_ -Name "narrative" }) -join "; ") } else { "No prior narratives clearly dropped from the retained set." }
+  $sourceText = if ($sourceRows.Count -gt 0) {
+    $first = $sourceRows[0]
+    "$(Get-ObjectValue -Object $first -Name 'source') shifted from $(Get-ObjectValue -Object $first -Name 'yesterday_frame') to $(Get-ObjectValue -Object $first -Name 'today_frame')."
+  } else { "No major source-frame shift detected." }
+  $entityText = if ($entityRows.Count -gt 0) {
+    (@($entityRows | Select-Object -First 3 | ForEach-Object { "$(Get-ObjectValue -Object $_ -Name 'entity') ($(Get-ObjectValue -Object $_ -Name 'direction'))" }) -join "; ")
+  } else { "No major entity movement detected." }
+
+  $lines.Add("### Key Changes")
+  $lines.Add("")
+  $lines.Add("- New / promoted narratives: $newText")
+  $lines.Add("- Continuing narratives: $continuingText")
+  $lines.Add("- Declining / not retained narratives: $decliningText")
+  $lines.Add("- Source framing shift: $sourceText")
+  $lines.Add("- Entity movement: $entityText")
+  $lines.Add("")
   $lines.Add("### Narrative Movement")
   $lines.Add("")
   $lines.Add("| Type | Narrative | Note |")
   $lines.Add("| --- | --- | --- |")
   $movementRows = New-Object System.Collections.Generic.List[object]
-  foreach ($row in @(Get-ObjectValue -Object $DailyChange -Name "new_narratives")) {
+  foreach ($row in @($newRows)) {
     $movementRows.Add([pscustomobject]@{ Type = "New / promoted"; Narrative = Get-ObjectValue -Object $row -Name "narrative"; Note = Get-ObjectValue -Object $row -Name "note" })
   }
-  foreach ($row in @(Get-ObjectValue -Object $DailyChange -Name "continuing_narratives")) {
+  foreach ($row in @($continuingRows)) {
     $movementRows.Add([pscustomobject]@{ Type = "Continuing"; Narrative = Get-ObjectValue -Object $row -Name "narrative"; Note = Get-ObjectValue -Object $row -Name "note" })
   }
-  foreach ($row in @(Get-ObjectValue -Object $DailyChange -Name "declining_narratives")) {
+  foreach ($row in @($decliningRows)) {
     $movementRows.Add([pscustomobject]@{ Type = "Declining / not retained"; Narrative = Get-ObjectValue -Object $row -Name "narrative"; Note = Get-ObjectValue -Object $row -Name "note" })
   }
   if ($movementRows.Count -eq 0) {
@@ -3387,7 +3412,6 @@ function New-DailyChangeMarkdown {
   $lines.Add("")
   $lines.Add("| Source | Yesterday | Today | Interpretation |")
   $lines.Add("| --- | --- | --- | --- |")
-  $sourceRows = @(Get-ObjectValue -Object $DailyChange -Name "source_behavior_changes")
   if ($sourceRows.Count -eq 0) {
     $lines.Add("| No major source-frame shift detected | - | - | Retained source framing was broadly similar to the previous archive. |")
   }
@@ -3402,7 +3426,6 @@ function New-DailyChangeMarkdown {
   $lines.Add("")
   $lines.Add("| Entity | Yesterday | Today | Direction |")
   $lines.Add("| --- | ---: | ---: | --- |")
-  $entityRows = @(Get-ObjectValue -Object $DailyChange -Name "entity_changes")
   if ($entityRows.Count -eq 0) {
     $lines.Add("| No major entity movement detected | 0 | 0 | Stable |")
   }
