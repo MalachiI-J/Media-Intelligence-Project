@@ -55,6 +55,8 @@ orphan_articles_debug_*.csv
 boilerplate_cleanup_debug_*.csv
 story_evidence_debug_*.csv
 category_validation_debug_*.csv
+classification_confidence_debug_*.csv
+narrative_title_debug_*.csv
 
 # Smoke-test artifacts
 smoke_*
