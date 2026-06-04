@@ -22,6 +22,7 @@ behavior_output/
 
 # Generated scraper / analysis artifacts in the project root
 *.csv
+!tests/fixtures/*.csv
 daily_news_*.json
 daily_news_*.md
 daily_news_*.html
