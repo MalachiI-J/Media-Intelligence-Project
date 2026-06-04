@@ -1,0 +1,39 @@
+[build-system]
+requires = ["hatchling>=1.25"]
+build-backend = "hatchling.build"
+
+[project]
+name = "daily-media-intelligence"
+version = "1.0.0"
+description = "Media Intelligence Project tools for daily news analysis, behavior baselines, and report generation."
+readme = "README.md"
+requires-python = ">=3.10,<3.14"
+dependencies = [
+  "beautifulsoup4>=4.12.3",
+  "feedparser>=6.0.11",
+  "lxml>=5.2.0",
+  "lxml-html-clean>=0.1.1",
+  "networkx>=3.3",
+  "newspaper3k>=0.2.8",
+  "pandas>=2.2.0",
+  "rapidfuzz>=3.9.0",
+  "requests>=2.32.3",
+  "scikit-learn>=1.5.0",
+  "sentence-transformers>=3.0.0",
+  "spacy>=3.7.0",
+]
+
+[project.optional-dependencies]
+dev = [
+  "ruff>=0.8.0",
+]
+
+[project.scripts]
+pre-ai-analyzer = "daily_media_intelligence.pre_ai_analyzer:main"
+media-behavior-engine = "daily_media_intelligence.media_behavior_engine.cli:main"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/daily_media_intelligence"]
+
+[tool.uv]
+package = true

@@ -1,0 +1,404 @@
+# Media Intelligence Project
+
+## 90-Day Media Behavior Observer
+```
+uv run media-behavior-engine `
+  --input-dir NewsArchive `
+  --lookback-days 30 `
+  --output-dir behavior_output `
+  --min-entity-mentions 10 `
+  --min-story-source-groups 3
+
+```
+
+## Quick Run NewsApi Scrape/Report
+Open PowerShell in the Media Intelligence Project folder.
+
+```powershell
+.\.venv\Scripts\Activate.ps1
+Set-ExecutionPolicy -Scope Process -ExecutionPolicy Bypass
+$env:NEWSAPI_KEY = "your-newsapi-key"
+ollama pull phi3
+ollama pull llama3.1:8b
+```
+##  Fast Mode (Non-Functional Currently)
+```
+.\daily_free_news.ps1 `
+  -Fast `
+  -UseNewsApi `
+  -UseLocalAi `
+  -OllamaModel phi3
+---------------------------------------------------------------------------------
+```
+
+## Medium Mode 
+```
+---------------------------------------------------------------------------------
+.\daily_free_news.ps1 `
+  -UseNewsApi `
+  -UseLocalAi `
+  -OllamaModel llama3.1:8b `
+  -UseExpandedSources `
+  -UseInternationalSources `
+  -UseFinancialSources `
+  -UsePolicySources `
+  -MaxArticlesPerSource 5 `
+  -MaxTotalRecords 35 `
+  -MaxQualityRecords 25 `
+  -MaxArticleChars 7000 `
+  -NewsApiPageSize 25 `
+  -AnalysisTopItems 10 `
+  -LocalAiMaxInputChars 14000 `
+  -LocalAiMaxPreparedChars 14000 `
+  -LocalAiMaxChunks 1 `
+  -LocalAiMaxOutputTokens 2200 `
+  -LocalAiFinalOutputTokens 5500 `
+  -LocalAiMaxFieldChars 1000 `
+  -OllamaTimeoutSec 900
+  --------------------------------------------------------------------------------------------------------
+```
+
+## Long Mode
+```
+----------------------------------------------------
+.\daily_free_news.ps1 `
+  -UseNewsApi `
+  -UseLocalAi `
+  -OllamaModel llama3.1:8b `
+  -UseExpandedSources `
+  -UseInternationalSources `
+  -UseFinancialSources `
+  -UsePolicySources `
+  -UseMetadataSources `
+  -MaxArticlesPerSource 6 `
+  -MaxTotalRecords 40 `
+  -MaxQualityRecords 30 `
+  -MaxArticleChars 9000 `
+  -NewsApiPageSize 35 `
+  -AnalysisTopItems 12 `
+  -ReportArticleExcerptChars 360 `
+  -MaxAppendixRecords 18 `
+  -LocalAiMaxInputChars 18000 `
+  -LocalAiMaxPreparedChars 18000 `
+  -LocalAiMaxChunks 1 `
+  -LocalAiMaxOutputTokens 2200 `
+  -LocalAiFinalOutputTokens 5000 `
+  -LocalAiMaxFieldChars 1300 `
+  -OllamaTimeoutSec 1200
+  --------------------------------------------------------------------------------------------------------
+```
+## Overview
+This project collects multi-source news data, follows article links, extracts
+readable article text and metadata, runs pre-AI quality analysis, and creates
+one media-intelligence PDF summary report.
+
+The main workflow uses PowerShell. You do not need Python, OpenAI, or NewsAPI to
+run the daily news report. PDF export uses Microsoft Edge or Google Chrome.
+
+## Quick Start
+
+Open PowerShell in the Media Intelligence Project folder:
+
+```powershell
+cd path\to\media-intelligence-project
+```
+
+If PowerShell blocks scripts, allow scripts for this terminal session:
+
+```powershell
+Set-ExecutionPolicy -Scope Process -ExecutionPolicy Bypass
+```
+
+Run the full workflow:
+
+```powershell
+.\daily_free_news.ps1
+```
+
+That one command does everything:
+
+1. Scrapes AP News, CNN, Fox News, BBC News, Al Jazeera, Reuters, and Financial Times homepages.
+2. Finds article links from those homepage scrapes.
+3. Fetches article pages and extracts readable `article_text`.
+4. Combines all article rows into one CSV.
+5. Creates one internal Markdown report.
+6. Adds the fetched article records and excerpts into that same report.
+7. Converts the report into a PDF in the `NewsReports` folder.
+8. Deletes every generated CSV, analysis, JSON, Markdown, and HTML file.
+9. Opens the saved PDF report.
+
+## Optional: Add NewsAPI Enrichment
+
+NewsAPI can add cleaner metadata, including source names, descriptions, publish
+times, and extra headline links. This can improve the offline summary because
+the combined CSV has more structured information.
+
+Set your NewsAPI key in the current PowerShell session:
+
+```powershell
+$env:NEWSAPI_KEY = "your-real-newsapi-key"
+```
+
+Then run:
+
+```powershell
+.\daily_free_news.ps1 -UseNewsApi
+```
+
+With NewsAPI enabled, the daily run still scrapes AP, CNN, Fox, BBC, Al Jazeera,
+Reuters, and Financial Times. It also temporarily creates:
+
+```text
+newsapi_headlines_YYYY-MM-DD.csv
+```
+
+Those rows are added to the final report through the temporary combined CSV.
+
+If `NEWSAPI_KEY` is missing or NewsAPI fails, the script prints a warning and
+continues with the normal scraper-based workflow.
+
+## Files Created By The Daily Run
+
+The normal daily run keeps only the final PDF report. The keeper file is:
+
+```text
+NewsReports\daily_news_report_YYYY-MM-DD.pdf
+```
+
+That report contains:
+
+- the offline summary
+- source links
+- fetched article titles
+- descriptions
+- publish dates
+- text lengths
+- fetched text excerpts
+- NewsAPI metadata when `-UseNewsApi` is enabled
+
+Temporary CSV, analysis, JSON, Markdown, and HTML files are deleted after the
+report is completed. The final PDF report is the only file kept by the daily
+run.
+
+## Daily Run Options
+
+Fetch fewer or more articles per site:
+
+```powershell
+.\daily_free_news.ps1 -MaxArticlesPerSource 3
+```
+
+Save more text from each article:
+
+```powershell
+.\daily_free_news.ps1 -MaxArticleChars 20000
+```
+
+Give each article request more time before timing out:
+
+```powershell
+.\daily_free_news.ps1 -ArticleTimeoutSec 20
+```
+
+Run without opening the PDF at the end:
+
+```powershell
+.\daily_free_news.ps1 -NoOpen
+```
+
+Save the final report to a different folder:
+
+```powershell
+.\daily_free_news.ps1 -ReportsDirectory "My Reports"
+```
+
+Change how much fetched article text appears in the final report:
+
+```powershell
+.\daily_free_news.ps1 -ReportArticleExcerptChars 1500
+```
+
+Enable NewsAPI and fetch 30 structured headline rows:
+
+```powershell
+.\daily_free_news.ps1 -UseNewsApi -NewsApiPageSize 30
+```
+
+Choose NewsAPI source IDs:
+
+```powershell
+.\daily_free_news.ps1 `
+  -UseNewsApi `
+  -NewsApiSources associated-press,cnn,fox-news,bbc-news,al-jazeera-english,reuters,financial-times `
+  -NewsApiPageSize 30
+```
+
+Run a date-specific NewsAPI pull:
+
+```powershell
+.\daily_free_news.ps1 `
+  -ReportDate "2026-05-27" `
+  -NewsApiOnly `
+  -Fast `
+  -UseLocalAi
+```
+
+You can combine options:
+
+```powershell
+.\daily_free_news.ps1 `
+  -MaxArticlesPerSource 5 `
+  -MaxArticleChars 15000 `
+  -ArticleTimeoutSec 15 `
+  -UseNewsApi `
+  -NewsApiPageSize 30 `
+  -ReportArticleExcerptChars 1500 `
+  -NoOpen
+```
+
+## What Each Script Does
+
+- `daily_free_news.ps1`: Runs the full AP News, CNN, Fox News, BBC News,
+  Al Jazeera, Reuters, and Financial Times workflow and saves the final PDF
+  report in `NewsReports`.
+- `scraper.ps1`: Scrapes one webpage and saves metadata such as `title`,
+  `headings`, and `links`.
+- `article_fetcher.ps1`: Follows links from a scrape and saves article fields
+  such as `title`, `description`, `published_at`, `article_text`, and `link`.
+- `summarizer.ps1`: Creates the offline summary report from CSV files.
+- `Convert-MarkdownReport.ps1`: Converts the temporary Markdown report into
+  the final PDF.
+- `newsapi_fetch.ps1`: Optional NewsAPI tool if you want API-based news data.
+
+## Run One Site Manually
+
+Scrape a homepage:
+
+```powershell
+.\scraper.ps1 https://www.cnn.com -OutputPath cnn_home.csv
+```
+
+Fetch article text from that homepage scrape:
+
+```powershell
+.\article_fetcher.ps1 .\cnn_home.csv `
+  -OutputPath cnn_articles.csv `
+  -MaxArticles 10 `
+  -MaxArticleChars 12000
+```
+
+Create an offline summary:
+
+```powershell
+.\summarizer.ps1 .\cnn_articles.csv `
+  -Offline `
+  -Columns title,description,published_at,article_text,link `
+  -OfflineTopLinks 20 `
+  -OfflineTopSentences 15 `
+  -OutputPath cnn_report.md
+```
+
+Open it:
+
+```powershell
+notepad cnn_report.md
+```
+
+## Manual Three-Site Example
+
+The daily script already does this for you, but this is the same workflow written
+out manually:
+
+```powershell
+$today = Get-Date -Format "yyyy-MM-dd"
+
+.\scraper.ps1 https://apnews.com -OutputPath "ap_home_$today.csv"
+.\scraper.ps1 https://www.cnn.com -OutputPath "cnn_home_$today.csv"
+.\scraper.ps1 https://www.foxnews.com -OutputPath "fox_home_$today.csv"
+
+.\article_fetcher.ps1 ".\ap_home_$today.csv" -OutputPath "ap_articles_$today.csv" -MaxArticles 8
+.\article_fetcher.ps1 ".\cnn_home_$today.csv" -OutputPath "cnn_articles_$today.csv" -MaxArticles 8
+.\article_fetcher.ps1 ".\fox_home_$today.csv" -OutputPath "fox_articles_$today.csv" -MaxArticles 8
+
+$combined = "combined_articles_$today.csv"
+if (Test-Path $combined) {
+  Remove-Item $combined -Force
+}
+
+Import-Csv "ap_articles_$today.csv" |
+  Select-Object *, @{Name = "outlet"; Expression = { "AP News" }} |
+  Export-Csv $combined -NoTypeInformation
+
+Import-Csv "cnn_articles_$today.csv" |
+  Select-Object *, @{Name = "outlet"; Expression = { "CNN" }} |
+  Export-Csv $combined -NoTypeInformation -Append
+
+Import-Csv "fox_articles_$today.csv" |
+  Select-Object *, @{Name = "outlet"; Expression = { "Fox News" }} |
+  Export-Csv $combined -NoTypeInformation -Append
+
+.\summarizer.ps1 ".\$combined" `
+  -Offline `
+  -Columns outlet,source_name,title,description,published_at,article_text,content,link `
+  -OfflineTopLinks 60 `
+  -OfflineTopSentences 35 `
+  -OutputPath "daily_news_report_$today.md"
+
+notepad "daily_news_report_$today.md"
+```
+
+## How To Check The Results
+
+Run the daily workflow without opening the PDF:
+
+```powershell
+.\daily_free_news.ps1 -Fast -UseNewsApi -UseLocalAi -NoOpen
+```
+
+Open the final PDF report:
+
+```powershell
+Start-Process .\NewsReports\daily_news_report_YYYY-MM-DD.pdf
+```
+
+The temporary combined CSV, homepage CSVs, article CSVs, NewsAPI CSV, analysis
+Markdown, intelligence JSON, temporary Markdown report, and temporary HTML file
+are deleted after each daily run.
+
+To inspect intermediate data, run the individual scripts manually:
+
+```powershell
+.\scraper.ps1 https://www.cnn.com -OutputPath cnn_home.csv
+.\article_fetcher.ps1 .\cnn_home.csv -OutputPath cnn_articles.csv
+```
+
+## Common Problems
+
+`article_text` is empty:
+
+Some sites block automated requests, require JavaScript, return category pages,
+or hide article text behind a paywall. The fetcher saves whatever readable
+metadata it can find.
+
+The report only shows headlines:
+
+Run `.\daily_free_news.ps1` again. The daily script now appends fetched article
+records and excerpts into the final report after creating the summary.
+
+The script takes too long:
+
+Use fewer articles per source:
+
+```powershell
+.\daily_free_news.ps1 -MaxArticlesPerSource 3
+```
+
+A source fails:
+
+The daily script prints warnings and continues with any source that succeeds.
+Network failures, TLS issues, site blocking, and timeouts can happen.
+
+## Responsible Scraping
+
+Before scraping a site, check its terms of service, robots.txt, and rate limits.
+Use small article counts and delays so you do not send aggressive traffic.

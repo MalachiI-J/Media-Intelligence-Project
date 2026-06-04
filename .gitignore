@@ -1,0 +1,67 @@
+# Python / uv
+.venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# Local environment and secrets
+.env
+.env.*
+*.env
+secrets.*
+*_secret*
+*_secrets*
+
+# Generated daily report outputs
+NewsReports/
+Reports/
+NewsArchive/
+behavior_output/
+
+# Generated scraper / analysis artifacts in the project root
+*.csv
+daily_news_*.json
+daily_news_*.md
+daily_news_*.html
+daily_news_*.pdf
+daily_news_intelligence_*.json
+combined_articles_*.csv
+quality_debug_*.csv
+pre_ai_summary_*.json
+ai_prompt_final_*.txt
+ai_input_final_*.json
+raw_ollama_output_*.md
+programmatic_tables_*.md
+programmatic_appendix_*.md
+final_report_before_pdf_*.md
+final_report_stats_*.json
+final_report_state_*.json
+pipeline_consistency_*.json
+report_quality_score_*.json
+quality_dashboard_*.html
+article_disposition_debug_*.csv
+cluster_assignment_debug_*.csv
+cluster_contamination_debug_*.csv
+story_key_development_debug_*.csv
+key_development_debug_*.csv
+topic_intelligence_debug_*.csv
+similarity_debug_*.csv
+narrative_integrity_debug_*.csv
+orphan_articles_debug_*.csv
+boilerplate_cleanup_debug_*.csv
+story_evidence_debug_*.csv
+category_validation_debug_*.csv
+
+# Smoke-test artifacts
+smoke_*
+
+# OS / editor noise
+.DS_Store
+Thumbs.db
+desktop.ini
+.vscode/
+
+# Local shortcuts
+*.lnk
