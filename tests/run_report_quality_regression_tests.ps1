@@ -206,4 +206,82 @@ Remove-Item -LiteralPath $appendixPath -Force -ErrorAction SilentlyContinue
 Assert-Matches -Text $appendixMarkdown -Pattern "Iran and U.S. negotiators resume nuclear talks" -Message "Valid appendix evidence was not included."
 Assert-NotMatches -Text $appendixMarkdown -Pattern "Asia Digital Editor|newsletter signup|Navigation text" -Message "Author bio boilerplate survived appendix filtering."
 
+$fedMisclassified = [pscustomobject][ordered]@{
+  title = "Fed Beige Book shows consumers pulling back as inflation pressures remain"
+  source = "CNBC"
+  article_category = "Energy volatility"
+  article_category_confidence = 88
+  description = "The Federal Reserve Beige Book described consumer spending, inflation, wages, and monetary policy conditions."
+  article_text = "Federal Reserve officials said inflation, consumer spending, retail sales, wages, and interest rates shaped the economic outlook."
+}
+$fedClassification = Resolve-ClassificationConfidence -Record $fedMisclassified
+Assert-Matches -Text ([string](Get-ObjectValue -Object $fedClassification -Name "final_category")) -Pattern "Consumer Economy|Monetary" -Message "Fed/Beige Book item was not corrected away from Energy volatility."
+Assert-Matches -Text ([string](Get-ObjectValue -Object $fedClassification -Name "final_decision")) -Pattern "Corrected" -Message "Classification correction decision was not recorded."
+
+$badHealth = [pscustomobject][ordered]@{
+  title = "Fox conflict of interest article raises questions over agency leadership"
+  source = "Fox News"
+  article_category = "Public Health"
+  article_category_confidence = 86
+  description = "The report focused on conflict of interest claims, government oversight, and political accountability."
+  article_text = "The article described agency oversight, political accountability, ethics questions, and government leadership disputes."
+}
+$badHealthClassification = Resolve-ClassificationConfidence -Record $badHealth
+Assert-Matches -Text ([string](Get-ObjectValue -Object $badHealthClassification -Name "final_decision")) -Pattern "Excluded|Corrected" -Message "Impossible Public Health assignment was not downgraded or corrected."
+
+$lebanonNarrative = [pscustomobject][ordered]@{
+  narrative = "Iran-U.S. Diplomacy Strained by Regional Military Risk"
+  shared_entities = @("Israel", "Hezbollah", "Lebanon")
+  supporting_articles = @(
+    [pscustomobject][ordered]@{ headline = "Hezbollah rejects ceasefire terms as tensions rise in Lebanon"; source = "Reuters"; excerpt = "Hezbollah rejected ceasefire language after Israeli strikes in Lebanon." },
+    [pscustomobject][ordered]@{ headline = "Israeli attacks kill nine in Lebanon after ceasefire strain"; source = "AP News"; excerpt = "Israeli airstrikes in Lebanon killed nine and raised escalation risk." }
+  )
+}
+$lebanonTitle = Get-ImprovedNarrativeTitle -Narrative $lebanonNarrative
+Assert-Matches -Text $lebanonTitle -Pattern "Israel-Hezbollah.*Lebanon" -Message "Narrative title did not update from stale Iran-U.S. diplomacy label."
+Assert-NotMatches -Text $lebanonTitle -Pattern "Iran-U\.S\." -Message "Narrative title retained stale Iran-U.S. cluster label."
+
+$candidateRows = Get-NarrativeCandidateRows -DispositionRows @(
+  [pscustomobject][ordered]@{ final_decision = "Orphan Candidate"; category = "Energy / Oil Markets"; source = "CNBC"; relevance_score = 45 },
+  [pscustomobject][ordered]@{ final_decision = "Orphan Candidate"; category = "Energy / Oil Markets"; source = "Reuters"; relevance_score = 44 }
+)
+Assert-True -Condition (@($candidateRows | Where-Object { $_.Status -eq "Promoted to Top Story" }).Count -eq 0) -Message "Candidate narrative was labeled Promoted to Top Story without report integration."
+Assert-Matches -Text ([string]$candidateRows[0].Status) -Pattern "Emerging|Monitoring|Rejected" -Message "Candidate narrative status was not constrained to non-top-story states."
+
+$thinAnalysis = [pscustomobject][ordered]@{
+  source_coverage = @()
+  top_story_narratives = @($story)
+  validated_stories = @($story)
+  rejected_stories = @()
+  other_notable_developments = @()
+  ai_ready_records = @($validAppendixRow)
+  historical_source_behavior = [pscustomobject][ordered]@{ comparisons = @() }
+  narrative_integrity = [pscustomobject][ordered]@{
+    story_rows = @(
+      [pscustomobject][ordered]@{
+        story = "Iran Diplomacy and Gulf Energy Risk"
+        is_top_story = $true
+        validated = $true
+        cluster_confidence = "High"
+        source_count = 2
+        source_group_count = 1
+        validated_records_count = 2
+      }
+    )
+    validated_story_count = 1
+    stories_validated = 1
+    zero_record_stories = 0
+    cluster_contamination_rate = 0
+    boilerplate_flagged_count = 0
+    boilerplate_removed_count = 0
+    boilerplate_remaining_count = 0
+    topic_validation_pass_rate = 100
+    orphan_article_count = 0
+    emerging_signals = @()
+  }
+}
+$thinQuality = New-ReportQualityScore -AnalysisJson $thinAnalysis -PreAiSummaryPath "missing_pre_ai_summary.json" -QualityDebugCsvPath "missing_quality_debug.csv" -FinalReportStats ([pscustomobject][ordered]@{ possible_truncation = $false; missing_sections = @(); appendix_record_count = 1; final_report_has_boilerplate = $false })
+Assert-True -Condition ([double](Get-ObjectValue -Object $thinQuality -Name "overall_score") -le 75) -Message "Quality score was not capped for a one-story/two-record evidence base."
+Assert-Matches -Text ([string](Get-ObjectValue -Object $thinQuality -Name "quality_score_cap_reason")) -Pattern "Score capped" -Message "Quality score cap reason was not recorded."
+
 Write-Host "PowerShell report quality regressions passed."
