@@ -109,6 +109,23 @@ $analysis = [pscustomobject][ordered]@{
     available = $false
     note = "Historical source behavior baseline was not available for this regression fixture."
   }
+  daily_change_comparison = [pscustomobject][ordered]@{
+    available = $true
+    current_date = "2026-06-04"
+    previous_date = "2026-06-03"
+    note = "Compared with yesterday's archived daily intelligence JSON."
+    new_narratives = @(
+      [pscustomobject][ordered]@{ narrative = "Iran Diplomacy and Gulf Energy Risk"; note = "Newly promoted in today's validated narrative set." }
+    )
+    continuing_narratives = @()
+    declining_narratives = @()
+    source_behavior_changes = @(
+      [pscustomobject][ordered]@{ source = "Reuters"; yesterday_frame = "Institutional"; today_frame = "Diplomatic"; interpretation = "Reuters shifted toward diplomatic framing in retained records." }
+    )
+    entity_changes = @(
+      [pscustomobject][ordered]@{ entity = "Iran"; yesterday = 1; today = 3; delta = 2; direction = "Rising" }
+    )
+  }
   topic_intelligence = @(
     [pscustomobject][ordered]@{
       topic = "Iran Nuclear Diplomacy"
@@ -140,6 +157,8 @@ Assert-Matches -Text $repaired -Pattern "(?im)^##\s*Story\s+1:" -Message "Top st
 Assert-NotMatches -Text $repaired -Pattern "(?i)provided text appears|document outlines|summary of the guidelines" -Message "AI repair output contains prompt-summary language."
 
 $tables = New-ProgrammaticTablesMarkdown -AnalysisJson $analysis
+Assert-Matches -Text $tables -Pattern "(?im)^##\s*What Changed Since Yesterday\b" -Message "What Changed Since Yesterday subsection missing from programmatic tables."
+Assert-Matches -Text $tables -Pattern "Iran Diplomacy and Gulf Energy Risk" -Message "Daily change comparison did not include the fixture narrative."
 Assert-Matches -Text $tables -Pattern "(?im)^#\s*6\.\s*Coverage Density and Source Comparison\b" -Message "Coverage Density section missing from programmatic tables."
 Assert-Matches -Text $tables -Pattern "(?im)^#\s*7\.\s*Topic and Entity Intelligence\b" -Message "Topic and Entity Intelligence section missing from programmatic tables."
 Assert-Matches -Text $tables -Pattern "Iran Nuclear Diplomacy" -Message "Topic Intelligence did not include the validated fixture topic."

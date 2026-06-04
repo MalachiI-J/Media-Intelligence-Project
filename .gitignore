@@ -39,6 +39,7 @@ programmatic_appendix_*.md
 final_report_before_pdf_*.md
 final_report_stats_*.json
 final_report_state_*.json
+daily_change_comparison_*.json
 pipeline_consistency_*.json
 report_quality_score_*.json
 quality_dashboard_*.html

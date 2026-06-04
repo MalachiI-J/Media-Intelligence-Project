@@ -69,6 +69,18 @@ uv run python -m unittest discover -s tests -p "test_*.py"
 
 The Python regression test checks the pre-AI quality layer against a small fixture dataset. The PowerShell regression test checks report repair, required sections, programmatic tables, and appendix boilerplate filtering.
 
+## Daily Change Comparison
+
+Daily reports now include a programmatic **What Changed Since Yesterday** subsection inside the historical behavior section when a prior archive is available. It compares today's retained narratives against the previous archived report and highlights:
+
+- new or newly promoted narratives
+- continuing narratives
+- declining narratives that were not retained today
+- source framing shifts
+- entity mention movement
+
+The comparison uses `NewsArchive\YYYY-MM-DD\daily_news_intelligence_YYYY-MM-DD.json`. If yesterday is missing, the workflow uses the latest prior archive within seven days and notes that in the report.
+
 ## Long Mode
 ```
 ----------------------------------------------------
