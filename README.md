@@ -58,6 +58,17 @@ ollama pull llama3.1:8b
   --------------------------------------------------------------------------------------------------------
 ```
 
+## Quality Regression Tests
+
+Run these before committing bigger changes. They do not scrape live sites or call Ollama.
+
+```powershell
+uv run python -m unittest discover -s tests -p "test_*.py"
+.\tests\run_report_quality_regression_tests.ps1
+```
+
+The Python regression test checks the pre-AI quality layer against a small fixture dataset. The PowerShell regression test checks report repair, required sections, programmatic tables, and appendix boilerplate filtering.
+
 ## Long Mode
 ```
 ----------------------------------------------------
