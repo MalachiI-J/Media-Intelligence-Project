@@ -64,6 +64,22 @@ class PreAiQualityRegressionTests(unittest.TestCase):
         self.assertGreater(len(self.output["semantic_narrative_clusters"]), 0)
         self.assertTrue(self.output["source_density"])
 
+    def test_narrative_names_are_specific_and_evidence_based(self) -> None:
+        cluster_names = {cluster["name"] for cluster in self.output["semantic_narrative_clusters"]}
+        self.assertIn("Iran Nuclear Diplomacy and Sanctions Pressure", cluster_names)
+        self.assertIn("Hormuz and Oil Supply Risk", cluster_names)
+        self.assertIn("Immigration Enforcement and Civil-Rights Pressure", cluster_names)
+
+        generic_terms = ("general news", "miscellaneous", "narrative cluster", "economic pressure")
+        for name in cluster_names:
+            with self.subTest(name=name):
+                self.assertFalse(any(term in name.lower() for term in generic_terms))
+
+        for cluster in self.output["semantic_narrative_clusters"]:
+            with self.subTest(cluster=cluster["name"]):
+                self.assertEqual(cluster["name_strategy"], "entity_frame_rule")
+                self.assertTrue(cluster["name_evidence_terms"])
+
     def test_no_junk_titles_in_used_records(self) -> None:
         used_titles = " ".join(record["title"].lower() for record in self.output["used_records"])
         for bad_term in ("arsenal", "mccartney", "cheese influencer", "jennifer jett"):

@@ -81,6 +81,19 @@ Daily reports now include a programmatic **What Changed Since Yesterday** subsec
 
 The comparison uses `NewsArchive\YYYY-MM-DD\daily_news_intelligence_YYYY-MM-DD.json`. If yesterday is missing, the workflow uses the latest prior archive within seven days and notes that in the report.
 
+## Narrative Naming Engine
+
+Narrative names are generated from validated evidence before the report is sent to Ollama. The naming engine uses recurring entities, topic categories, frame tags, and high-signal keywords to prefer specific story titles over broad buckets.
+
+Examples:
+
+- `Iran Nuclear Diplomacy and Sanctions Pressure`
+- `Hormuz and Oil Supply Risk`
+- `Immigration Enforcement and Civil-Rights Pressure`
+- `Retail Spending and Consumer Economy Outlook`
+
+The PowerShell report assembly also keeps a final naming safety pass, so generic labels are rewritten when supporting evidence clearly points to a more specific story.
+
 ## Long Mode
 ```
 ----------------------------------------------------

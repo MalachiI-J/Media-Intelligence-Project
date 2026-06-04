@@ -3720,6 +3720,7 @@ function Get-ImprovedNarrativeTitle {
 
   $hasMilitary = $text -match "(?i)\b(missile|drone|strike|airstrike|troops?|military|war|attack|hezbollah|irgc|idf|defense|ceasefire|bombing)\b"
   $hasDiplomacy = $text -match "(?i)\b(talks|negotiation|deal|ceasefire|envoy|mediator|agreement|sanctions relief|diplomacy|treaty)\b"
+  $hasSanctions = $text -match "(?i)\b(sanction|sanctions|asset freeze|export control|sanctions relief)\b"
   $hasEnergy = $text -match "(?i)\b(oil|crude|opec|hormuz|tanker|refinery|fuel|energy|shipping lane|supply disruption|gas prices)\b"
   $hasElection = $text -match "(?i)\b(election|runoff|candidate|campaign|vote|presidency|parliament|primary)\b"
   $hasImmigration = $text -match "(?i)\b(ice|detention|detainee|deport|asylum|migrant|immigration|border|refugee|anti-migrant)\b"
@@ -3731,11 +3732,15 @@ function Get-ImprovedNarrativeTitle {
   if ($text -match "(?i)\b(iran|israel|kuwait|gulf|hormuz|lebanon|hezbollah)\b") {
     if ($hasDiplomacy -and $hasEnergy) { return "Iran Diplomacy and Gulf Energy Risk" }
     if ($hasDiplomacy -and $hasMilitary) { return "Iran-U.S. Diplomacy Strained by Regional Military Risk" }
+    if ($hasDiplomacy -and $hasSanctions) { return "Iran Nuclear Diplomacy and Sanctions Pressure" }
     if ($hasEnergy) { return "Gulf Tensions Drive Oil and Energy Market Risk" }
     if ($hasMilitary) { return "Iran-Linked Regional Military Escalation" }
   }
   if ($text -match "(?i)\b(gaza|rafah|israel|palestinian|aid|displacement)\b" -and ($hasHumanitarian -or $hasMilitary)) {
     return "Gaza Humanitarian Pressure and Israeli Military Escalation"
+  }
+  if ($text -match "(?i)\b(lebanon|beirut|hezbollah)\b" -and $text -match "(?i)\b(israel|israeli|idf|strike|bombing|airstrike|attack)\b") {
+    return "Israel-Hezbollah Escalation in Lebanon"
   }
   if ($text -match "(?i)\b(hungary|orban|magyar)\b") {
     return "Hungarian Political Transition and Institutional Pressure"
@@ -3745,6 +3750,7 @@ function Get-ImprovedNarrativeTitle {
   }
   if ($hasConsumer) { return "Retail Spending and Consumer Economy Outlook" }
   if ($hasImmigration -and $hasHumanitarian) { return "Immigration Enforcement and Civil-Rights Pressure" }
+  if ($hasImmigration -and $hasLegal) { return "Immigration Enforcement and Legal Conflict" }
   if ($hasImmigration) { return "Immigration and Border Enforcement Pressure" }
   if ($hasAi -and ($hasLegal -or $text -match "(?i)\b(regulation|policy|security|investment|market)\b")) { return "AI Regulation and Technology Market Pressure" }
   if ($hasLegal -and $text -match "(?i)\b(trump|administration|congress|government|election|campaign)\b") { return "U.S. Legal and Domestic Governance Conflict" }

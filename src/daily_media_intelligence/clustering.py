@@ -96,6 +96,8 @@ class Cluster:
     frame_counts: dict[str, float] = field(default_factory=dict)
     narrative_ownership: dict[str, list[str]] = field(default_factory=dict)
     coverage_gaps: list[str] = field(default_factory=list)
+    name_strategy: str = "topic_fallback"
+    name_evidence_terms: list[str] = field(default_factory=list)
 
 
 def classify_topics(text: str) -> list[str]:
@@ -316,14 +318,140 @@ def topic_counts(records: list[Any], limit: int = 20) -> list[dict[str, Any]]:
     return [{"topic": topic, "weighted_count": round(count, 2)} for topic, count in counter.most_common(limit)]
 
 
-def cluster_name(records: list[Any]) -> str:
+def cluster_evidence_text(records: list[Any]) -> str:
+    parts: list[str] = []
+    for record in records:
+        parts.extend(
+            str(value)
+            for value in (
+                getattr(record, "title", ""),
+                getattr(record, "description", ""),
+                getattr(record, "text", "")[:1200],
+                getattr(record, "article_category", ""),
+                getattr(record, "primary_frame", ""),
+                getattr(record, "narrative_domain", ""),
+            )
+            if value
+        )
+        parts.extend(str(topic) for topic in getattr(record, "topics", []) if topic)
+        parts.extend(str(frame) for frame in getattr(record, "frames", []) if frame)
+        for entity in getattr(record, "entities", []):
+            text = str(entity.get("text", "")).strip()
+            if text and text.lower() not in BROAD_ENTITY_TERMS:
+                parts.append(text)
+    return " ".join(parts)
+
+
+def evidence_has(text: str, pattern: str) -> bool:
+    return bool(re.search(pattern, text, re.IGNORECASE))
+
+
+def naming_result(name: str, strategy: str, *terms: str) -> tuple[str, str, list[str]]:
+    return name, strategy, sorted({term for term in terms if term})
+
+
+def category_fallback_name(records: list[Any]) -> tuple[str, str, list[str]] | None:
+    categories = Counter(
+        getattr(record, "article_category", "")
+        for record in records
+        if getattr(record, "article_category", "") and getattr(record, "article_category", "") != "Low-confidence miscellaneous article"
+    )
+    if not categories:
+        return None
+    category = categories.most_common(1)[0][0]
+    mapping = {
+        "Military escalation": "Military Escalation and Regional Security Risk",
+        "Energy market volatility": "Energy Market Volatility and Supply Risk",
+        "Judicial/political conflict": "Legal and Domestic Governance Conflict",
+        "Epidemic warning": "Public Health Outbreak Risk",
+        "Diplomacy/sanctions signal": "Diplomacy and Sanctions Pressure",
+        "Immigration enforcement pressure": "Immigration Enforcement and Civil-Rights Pressure",
+        "Election / political transition": "Election and Political Transition",
+        "Consumer spending / retail economy": "Retail Spending and Consumer Economy Outlook",
+    }
+    if category in mapping:
+        return naming_result(mapping[category], "category_fallback", category)
+    return None
+
+
+def headline_fallback_name(records: list[Any]) -> tuple[str, str, list[str]]:
+    top = max(records, key=lambda record: (getattr(record, "quality_score", 0.0), len(getattr(record, "title", ""))))
+    title = re.sub(r"\s+", " ", getattr(top, "title", "")).strip()
+    title = re.sub(r"\s*[-|]\s*(Reuters|AP News|CNN|Fox News|BBC News|CNBC|NBC News|The Guardian)$", "", title, flags=re.IGNORECASE)
+    if len(title) > 95:
+        title = title[:92].rstrip(" ,.;:-") + "..."
+    return naming_result(title or "Validated Narrative Signal", "headline_fallback", "top headline")
+
+
+def cluster_name_profile(records: list[Any]) -> tuple[str, str, list[str]]:
+    text = cluster_evidence_text(records)
+
+    has_iran = evidence_has(text, r"\b(iran|tehran|khamenei|irgc)\b")
+    has_us = evidence_has(text, r"\b(united states|u\.s\.|us|washington|white house)\b")
+    has_diplomacy = evidence_has(text, r"\b(talks?|negotiat(?:e|ion|ions)|deal|ceasefire|envoy|mediator|agreement|diplomacy|treaty|sanctions relief|nuclear inspectors?)\b")
+    has_sanctions = evidence_has(text, r"\b(sanction|sanctions|asset freeze|export control|sanctions relief)\b")
+    has_military = evidence_has(text, r"\b(missile|drone|strike|airstrike|troops?|military|war|attack|bombing|defense|hezbollah|houthi|irgc|idf|ceasefire)\b")
+    has_energy = evidence_has(text, r"\b(oil|crude|opec|hormuz|tanker|refinery|fuel|energy|shipping lane|supply disruption|gas prices)\b")
+
+    if has_iran and has_diplomacy and has_energy:
+        return naming_result("Iran Diplomacy and Gulf Energy Risk", "entity_frame_rule", "Iran", "diplomacy", "energy")
+    if has_iran and has_diplomacy and has_military and has_us:
+        return naming_result("Iran-U.S. Diplomacy Strained by Regional Military Risk", "entity_frame_rule", "Iran", "United States", "diplomacy", "military")
+    if has_iran and has_diplomacy and has_sanctions:
+        return naming_result("Iran Nuclear Diplomacy and Sanctions Pressure", "entity_frame_rule", "Iran", "nuclear diplomacy", "sanctions")
+    if has_iran and has_military:
+        return naming_result("Iran-Linked Regional Military Escalation", "entity_frame_rule", "Iran", "military")
+
+    if evidence_has(text, r"\b(gaza|rafah|palestinian|hamas)\b") and evidence_has(text, r"\b(aid|humanitarian|civilian|displacement|famine|hospital|casualt(?:y|ies)|operation|airstrike|incursion)\b"):
+        return naming_result("Gaza Humanitarian Pressure and Israeli Military Operations", "entity_frame_rule", "Gaza", "humanitarian", "military")
+    if evidence_has(text, r"\b(lebanon|beirut|hezbollah)\b") and evidence_has(text, r"\b(israel|israeli|idf|strike|bombing|airstrike|attack)\b"):
+        return naming_result("Israel-Hezbollah Escalation in Lebanon", "entity_frame_rule", "Israel", "Hezbollah", "Lebanon")
+    if has_energy:
+        if evidence_has(text, r"\b(hormuz|strait|gulf|tanker|shipping lane)\b"):
+            return naming_result("Hormuz and Oil Supply Risk", "entity_frame_rule", "Hormuz", "oil", "shipping")
+        return naming_result("Energy Market Volatility and Supply Risk", "entity_frame_rule", "energy", "market")
+    if evidence_has(text, r"\b(hungary|hungarian|orban|magyar)\b"):
+        return naming_result("Hungarian Political Transition and Institutional Pressure", "entity_frame_rule", "Hungary", "political transition")
+    if evidence_has(text, r"\b(colombia|colombian)\b") and evidence_has(text, r"\b(election|runoff|presidency|presidential|candidate|vote)\b"):
+        return naming_result("Colombia Runoff Election and Political Transition", "entity_frame_rule", "Colombia", "runoff election")
+    if evidence_has(text, r"\b(retail|consumer spending|consumer weakness|sales|profits|tax refunds|shopper|stores?|household spending)\b"):
+        return naming_result("Retail Spending and Consumer Economy Outlook", "entity_frame_rule", "retail", "consumer economy")
+    if evidence_has(text, r"\b(ice|detention|detainee|deport|asylum|migrant|immigration|border|refugee|anti-migrant)\b") and evidence_has(text, r"\b(court|lawsuit|civil rights|medical neglect|abuse|humanitarian|legal|policy|enforcement)\b"):
+        return naming_result("Immigration Enforcement and Civil-Rights Pressure", "entity_frame_rule", "immigration", "civil rights")
+    if evidence_has(text, r"\b(court|judge|lawsuit|doj|supreme court|indictment|ruling|investigation|legal challenge|prosecutor)\b"):
+        if evidence_has(text, r"\b(immigration|ice|asylum|border|detention)\b"):
+            return naming_result("Immigration Enforcement and Legal Conflict", "entity_frame_rule", "immigration", "legal")
+        return naming_result("U.S. Legal and Domestic Governance Conflict", "entity_frame_rule", "legal", "governance")
+    if evidence_has(text, r"\b(openai|anthropic|artificial intelligence|ai\b|chip|semiconductor|data center|cyber|algorithm|model)\b") and evidence_has(text, r"\b(regulation|regulator|lawsuit|policy|security|investment|market)\b"):
+        return naming_result("AI Regulation and Technology Market Pressure", "entity_frame_rule", "AI", "regulation")
+    if evidence_has(text, r"\b(ebola|outbreak|virus|who\b|infection|disease|public health|quarantine|cases|deaths|vaccine)\b"):
+        return naming_result("Public Health Outbreak Risk", "entity_frame_rule", "public health", "outbreak")
+    if evidence_has(text, r"\b(ukraine|russia|russian)\b") and has_military:
+        return naming_result("Russia-Ukraine Military Escalation", "entity_frame_rule", "Russia", "Ukraine", "military")
+    if evidence_has(text, r"\b(election|runoff|candidate|campaign|vote|presidency|parliament|primary)\b"):
+        return naming_result("Election and Political Transition", "entity_frame_rule", "election", "political transition")
+    if has_military:
+        return naming_result("Military Escalation and Regional Security Risk", "entity_frame_rule", "military", "security")
+
+    fallback = category_fallback_name(records)
+    if fallback:
+        return fallback
+
     domains = Counter(record.narrative_domain for record in records if record.narrative_domain != "General news")
     if domains:
         domain, count = domains.most_common(1)[0]
         if count >= max(1, math.ceil(len(records) * 0.45)):
-            return domain
+            return naming_result(domain.title(), "domain_fallback", domain)
     topics = Counter(topic for record in records for topic in record.topics if topic != "General News")
-    return topics.most_common(1)[0][0] if topics else "Narrative cluster"
+    if topics:
+        topic = topics.most_common(1)[0][0]
+        return naming_result(topic, "topic_fallback", topic)
+    return headline_fallback_name(records)
+
+
+def cluster_name(records: list[Any]) -> str:
+    name, _, _ = cluster_name_profile(records)
+    return name
 
 
 def summarize_clusters(clusters: list[list[Any]], top_n: int) -> list[Cluster]:
@@ -364,9 +492,10 @@ def summarize_clusters(clusters: list[list[Any]], top_n: int) -> list[Cluster]:
             }
             for record in sorted(items, key=lambda record: record.quality_score, reverse=True)[:10]
         ]
+        name, name_strategy, name_evidence_terms = cluster_name_profile(items)
         summarized.append(
             Cluster(
-                name=cluster_name(items),
+                name=name,
                 record_indices=[record.index for record in items],
                 score=round(score, 1),
                 confidence=confidence,
@@ -381,6 +510,8 @@ def summarize_clusters(clusters: list[list[Any]], top_n: int) -> list[Cluster]:
                 frame_counts=frame_counts(items),
                 narrative_ownership=narrative_ownership(items),
                 coverage_gaps=coverage_gaps(items),
+                name_strategy=name_strategy,
+                name_evidence_terms=name_evidence_terms,
             )
         )
     return sorted(summarized, key=lambda cluster: cluster.score, reverse=True)[:top_n]
