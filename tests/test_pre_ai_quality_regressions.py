@@ -1,8 +1,11 @@
 from __future__ import annotations
 
+import csv
 import unittest
 from argparse import Namespace
+from collections import Counter
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 from daily_media_intelligence.clustering import DEFAULT_MODEL
 from daily_media_intelligence.pre_ai_analyzer import build_output
@@ -25,6 +28,92 @@ def _build_fixture_output() -> tuple[dict, list]:
         max_records=0,
     )
     return build_output(args)
+
+
+def _write_source_mix_fixture(path: Path) -> None:
+    rows: list[dict[str, str]] = []
+
+    def add(title: str, outlet: str, description: str, text: str, url_slug: str, role: str = "supporting_source") -> None:
+        rows.append(
+            {
+                "title": title,
+                "outlet": outlet,
+                "source": outlet,
+                "canonical_outlet": outlet,
+                "description": description,
+                "article_text": text,
+                "url": f"https://example.com/{url_slug}",
+                "published_at": "2026-06-04T10:00:00Z",
+                "access_status": "full_text",
+                "source_role": role,
+                "content_weight": "1.0" if role == "primary_grounding" else "0.85",
+            }
+        )
+
+    fox_items = (
+        ("Fox: Iran missile alert puts Gulf air bases on higher defense footing", "iran-missile-gulf-air-bases"),
+        ("Fox: Hezbollah rocket fire raises Lebanon border military risk", "hezbollah-lebanon-border-risk"),
+        ("Fox: Houthi drone threat prompts Red Sea defense review", "houthi-drone-red-sea-defense"),
+        ("Fox: Pentagon weighs regional troop posture after Iranian warning", "pentagon-troop-posture-iran"),
+        ("Fox: Israeli airstrike near Beirut escalates Hezbollah confrontation", "israeli-airstrike-beirut"),
+        ("Fox: NATO commanders monitor Russian drone incursions near Poland", "nato-russian-drone-poland"),
+        ("Fox: Gulf missile defense plans accelerate after IRGC threat", "gulf-missile-defense-irgc"),
+        ("Fox: U.S. defense officials review warship posture in Strait of Hormuz", "warship-posture-hormuz"),
+        ("Fox: Military planners track Iran-backed proxy attack risks", "proxy-attack-risk"),
+        ("Fox: Security officials warn missile attacks could widen regional conflict", "missile-attacks-regional-conflict"),
+        ("Fox: Defense leaders assess Israel-Iran escalation scenarios", "israel-iran-defense-scenarios"),
+        ("Fox: Air base commanders prepare for drone and missile threats", "air-base-drone-missile-threats"),
+    )
+    for title, slug in fox_items:
+        add(
+            title,
+            "Fox News",
+            "Iran, Israel, Hezbollah, missiles, drones, military defense, and regional attack risks remain central to the story.",
+            "Iran missile strike military attack defense IRGC Israel Hezbollah warship troops drone regional security conflict. "
+            "Officials described military readiness and threat posture while warning that attacks could widen the confrontation.",
+            slug,
+        )
+
+    grounding_items = (
+        ("Reuters: Iran nuclear talks resume as sanctions and ceasefire pressure mount", "Reuters", "reuters-iran-talks", "primary_grounding"),
+        ("AP: Officials describe Israel-Iran ceasefire timeline after missile exchanges", "AP News", "ap-iran-ceasefire", "primary_grounding"),
+        ("Reuters: Gulf diplomats seek agreement after regional missile attacks", "Reuters", "reuters-gulf-diplomats", "primary_grounding"),
+        ("AP: NATO tracks Russian drone attack risks near allied border", "AP News", "ap-nato-drone-border", "primary_grounding"),
+    )
+    for title, outlet, slug, role in grounding_items:
+        add(
+            title,
+            outlet,
+            "Official statements, negotiations, ceasefire pressure, military attacks, missile risk, and diplomatic timelines shaped the reporting.",
+            "Officials said negotiations and ceasefire talks continued after missile attacks and military warnings. "
+            "The report focused on verified statements, sanctions, diplomacy, NATO, defense, and regional security risk.",
+            slug,
+            role,
+        )
+
+    other_items = (
+        ("CNN: White House weighs security consequences of Iran ceasefire talks", "CNN", "cnn-iran-security"),
+        ("NBC News: U.S. officials assess diplomatic consequences after missile exchange", "NBC News", "nbc-diplomatic-consequences"),
+        ("BBC News: International monitors warn Lebanon strikes could widen regional conflict", "BBC News", "bbc-lebanon-strikes"),
+        ("France24: European officials track military escalation near NATO territory", "France24", "france24-nato-escalation"),
+        ("Al Jazeera: Regional officials warn civilian impact could grow after Gaza strikes", "Al Jazeera", "aj-gaza-civilian-impact"),
+        ("CNBC: Oil traders price Hormuz shipping risk after Iran warning", "CNBC", "cnbc-hormuz-oil"),
+        ("Bloomberg: Crude markets watch tanker and sanctions pressure in the Gulf", "Bloomberg", "bloomberg-crude-tanker"),
+    )
+    for title, outlet, slug in other_items:
+        add(
+            title,
+            outlet,
+            "Military conflict, diplomacy, sanctions, oil, markets, and regional stability are validated themes in this article.",
+            "Iran Israel Gaza missile strike military defense ceasefire sanctions oil gas Hormuz tanker market risk regional stability. "
+            "Officials and market participants described security, diplomatic, humanitarian, and economic consequences.",
+            slug,
+        )
+
+    with path.open("w", encoding="utf-8-sig", newline="") as handle:
+        writer = csv.DictWriter(handle, fieldnames=list(rows[0].keys()))
+        writer.writeheader()
+        writer.writerows(rows)
 
 
 class PreAiQualityRegressionTests(unittest.TestCase):
@@ -85,6 +174,40 @@ class PreAiQualityRegressionTests(unittest.TestCase):
         for bad_term in ("arsenal", "mccartney", "cheese influencer", "jennifer jett"):
             with self.subTest(term=bad_term):
                 self.assertNotIn(bad_term, used_titles)
+
+    def test_source_mix_balancer_limits_dominant_source_group(self) -> None:
+        with TemporaryDirectory() as temp_dir:
+            fixture = Path(temp_dir) / "source_mix_fixture.csv"
+            _write_source_mix_fixture(fixture)
+            args = Namespace(
+                input_csv=str(fixture),
+                output_json="",
+                debug_csv="",
+                max_quality_records=10,
+                min_score=6.0,
+                cluster_threshold=0.50,
+                allow_model_download=False,
+                model=DEFAULT_MODEL,
+                top_n=10,
+                max_records=0,
+            )
+            output, records = build_output(args)
+
+        used_records = output["used_records"]
+        groups = Counter(record["source_group"] for record in used_records)
+        self.assertEqual(output["metadata"]["records_used_for_analysis"], 10)
+        self.assertTrue(output["source_mix_balance"]["applied"])
+        self.assertLessEqual(groups["Fox"], 3)
+        self.assertGreaterEqual(groups["AP/Reuters"], 2)
+        self.assertGreater(output["source_mix_balance"]["excluded_by_balance"], 0)
+        self.assertIn("source_mix_status", used_records[0])
+
+        rejected_for_balance = [
+            record
+            for record in records
+            if record.source == "Fox News" and record.kept_or_rejected == "rejected" and "source mix" in record.reject_reason.lower()
+        ]
+        self.assertTrue(rejected_for_balance)
 
 
 if __name__ == "__main__":

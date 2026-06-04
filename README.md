@@ -94,6 +94,21 @@ Examples:
 
 The PowerShell report assembly also keeps a final naming safety pass, so generic labels are rewritten when supporting evidence clearly points to a more specific story.
 
+## Source Mix Balancer
+
+The pre-AI quality layer now balances the records that are sent into narrative clustering and Ollama. This runs automatically with the normal report commands, including Medium Mode.
+
+The balancer:
+
+- seeds the final input with strong records from represented source groups
+- caps dominant source groups and individual outlets so one source cannot flood the report
+- preserves Reuters/AP grounding when available
+- limits metadata-only records so FT/Bloomberg/Yahoo-style signals support narratives without dominating them
+- writes `source_mix_balance` into the intelligence JSON
+- writes `source_mix_status`, `source_mix_reason`, and `source_mix_round` into the quality debug CSV
+
+Use `-KeepDebugFiles` when you want to inspect why a strong article was selected or excluded by source-mix balancing.
+
 ## Long Mode
 ```
 ----------------------------------------------------
