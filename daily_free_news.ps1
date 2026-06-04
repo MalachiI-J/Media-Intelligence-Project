@@ -2989,6 +2989,432 @@ function Get-DominantFrameFromMap {
   return "Unclassified"
 }
 
+function Get-PreviousDailyArchiveJsonPath {
+  param(
+    [string] $ArchiveRoot,
+    [datetime] $ReportDate,
+    [int] $LookbackDays = 7
+  )
+
+  if ([string]::IsNullOrWhiteSpace($ArchiveRoot) -or -not (Test-Path -LiteralPath $ArchiveRoot)) {
+    return $null
+  }
+
+  for ($offset = 1; $offset -le $LookbackDays; $offset++) {
+    $candidateDate = $ReportDate.Date.AddDays(-1 * $offset)
+    $datePart = $candidateDate.ToString("yyyy-MM-dd")
+    $candidate = Join-Path -Path (Join-Path -Path $ArchiveRoot -ChildPath $datePart) -ChildPath "daily_news_intelligence_$datePart.json"
+    if (Test-Path -LiteralPath $candidate -PathType Leaf) {
+      return [pscustomobject][ordered]@{
+        path = $candidate
+        date = $datePart
+        exact_yesterday = ($offset -eq 1)
+        day_gap = $offset
+      }
+    }
+  }
+
+  return $null
+}
+
+function Get-ComparisonKeywords {
+  param([AllowNull()][string] $Text)
+
+  if ([string]::IsNullOrWhiteSpace($Text)) { return @() }
+  $stopwords = @(
+    "and", "or", "the", "a", "an", "of", "to", "in", "on", "for", "with", "by",
+    "today", "daily", "story", "stories", "risk", "pressure", "conflict", "update"
+  )
+  return @(
+    foreach ($match in [regex]::Matches($Text.ToLowerInvariant(), "[a-z0-9]{3,}")) {
+      $word = $match.Value
+      if ($stopwords -contains $word) { continue }
+      $word
+    }
+  ) | Select-Object -Unique
+}
+
+function Get-KeywordSimilarity {
+  param(
+    [string[]] $Left,
+    [string[]] $Right
+  )
+
+  $leftSet = New-Object System.Collections.Generic.HashSet[string]
+  foreach ($word in @($Left)) {
+    if (-not [string]::IsNullOrWhiteSpace([string]$word)) { [void]$leftSet.Add([string]$word) }
+  }
+  $rightSet = New-Object System.Collections.Generic.HashSet[string]
+  foreach ($word in @($Right)) {
+    if (-not [string]::IsNullOrWhiteSpace([string]$word)) { [void]$rightSet.Add([string]$word) }
+  }
+  if ($leftSet.Count -eq 0 -or $rightSet.Count -eq 0) { return 0.0 }
+  $intersection = New-Object System.Collections.Generic.HashSet[string]
+  foreach ($word in @($leftSet)) { [void]$intersection.Add([string]$word) }
+  $intersection.IntersectWith($rightSet)
+  $union = New-Object System.Collections.Generic.HashSet[string]
+  foreach ($word in @($leftSet)) { [void]$union.Add([string]$word) }
+  $union.UnionWith($rightSet)
+  if ($union.Count -eq 0) { return 0.0 }
+  return [Math]::Round($intersection.Count / [double]$union.Count, 4)
+}
+
+function Get-AnalysisNarrativeProfiles {
+  param([AllowNull()][object] $AnalysisJson)
+
+  $stories = New-Object System.Collections.Generic.List[object]
+  foreach ($collectionName in @("top_story_narratives", "validated_stories", "other_notable_developments", "emerging_signals", "narrative_superclusters")) {
+    foreach ($story in @(Get-ObjectValue -Object $AnalysisJson -Name $collectionName)) {
+      $title = Get-NarrativeTitle -Narrative $story
+      if ([string]::IsNullOrWhiteSpace($title) -or $title -eq "Untitled narrative") {
+        $title = Get-ObjectValue -Object $story -Name "title"
+      }
+      if ([string]::IsNullOrWhiteSpace($title)) { continue }
+      $keywords = New-Object System.Collections.Generic.List[string]
+      foreach ($word in @(Get-ComparisonKeywords -Text $title)) { $keywords.Add($word) }
+      foreach ($entity in @(Get-ObjectValue -Object $story -Name "shared_entities")) {
+        foreach ($word in @(Get-ComparisonKeywords -Text ([string]$entity))) { $keywords.Add($word) }
+      }
+      foreach ($topic in @(Get-ObjectValue -Object $story -Name "dominant_topics")) {
+        foreach ($word in @(Get-ComparisonKeywords -Text ([string]$topic))) { $keywords.Add($word) }
+      }
+      foreach ($fact in @(Get-ObjectValue -Object $story -Name "shared_facts")) {
+        foreach ($word in @(Get-ComparisonKeywords -Text ([string]$fact))) { $keywords.Add($word) }
+      }
+      $stories.Add([pscustomobject][ordered]@{
+          title = [string]$title
+          source_collection = $collectionName
+          confidence = Get-ObjectValue -Object $story -Name "cluster_confidence"
+          record_count = [int](Get-ObjectNumber -Object $story -Names @("validated_records_count", "record_count", "records_count"))
+          keywords = @($keywords.ToArray() | Select-Object -Unique)
+        })
+    }
+  }
+
+  return @(
+    $stories.ToArray() |
+      Group-Object { ([string]$_.title).ToLowerInvariant() } |
+      ForEach-Object { $_.Group | Sort-Object @{ Expression = "record_count"; Descending = $true } | Select-Object -First 1 }
+  )
+}
+
+function Find-MatchingNarrativeProfile {
+  param(
+    [object] $Profile,
+    [object[]] $Candidates,
+    [double] $Threshold = 0.34
+  )
+
+  $best = $null
+  $bestScore = 0.0
+  foreach ($candidate in @($Candidates)) {
+    $score = Get-KeywordSimilarity -Left @($Profile.keywords) -Right @($candidate.keywords)
+    if ($score -gt $bestScore) {
+      $best = $candidate
+      $bestScore = $score
+    }
+  }
+
+  if ($best -and ($bestScore -ge $Threshold -or ([string]$Profile.title).ToLowerInvariant() -eq ([string]$best.title).ToLowerInvariant())) {
+    return [pscustomobject][ordered]@{ profile = $best; score = $bestScore }
+  }
+
+  return $null
+}
+
+function Get-AnalysisRecordSet {
+  param([AllowNull()][object] $AnalysisJson)
+
+  foreach ($name in @("ai_ready_records", "used_records", "records")) {
+    $records = @(Get-ObjectValue -Object $AnalysisJson -Name $name)
+    if ($records.Count -gt 0) { return $records }
+  }
+
+  return @()
+}
+
+function Get-SourceDominantFrameRows {
+  param([AllowNull()][object] $AnalysisJson)
+
+  $sourceFrames = @{}
+  foreach ($record in @(Get-AnalysisRecordSet -AnalysisJson $AnalysisJson)) {
+    $source = Get-BehaviorSourceName -Record $record
+    if ([string]::IsNullOrWhiteSpace($source)) { continue }
+    $frames = @(Get-RecordFrameNames -Record $record)
+    if ($frames.Count -eq 0) { continue }
+    $weight = Get-ObjectNumber -Object $record -Names @("content_weight")
+    if ($weight -le 0) { $weight = 1.0 }
+    if (-not $sourceFrames.ContainsKey($source)) { $sourceFrames[$source] = @{} }
+    foreach ($frame in $frames) {
+      if (-not $sourceFrames[$source].ContainsKey($frame)) { $sourceFrames[$source][$frame] = 0.0 }
+      $sourceFrames[$source][$frame] = [Math]::Round(([double]$sourceFrames[$source][$frame] + $weight), 4)
+    }
+  }
+
+  return @(
+    foreach ($source in @($sourceFrames.Keys | Sort-Object)) {
+      $dominant = Get-DominantFrameFromMap -Map $sourceFrames[$source]
+      $total = 0.0
+      foreach ($value in @($sourceFrames[$source].Values)) { $total += [double]$value }
+      [pscustomobject][ordered]@{
+        source = $source
+        dominant_frame = $dominant
+        total_weight = [Math]::Round($total, 2)
+      }
+    }
+  )
+}
+
+function Get-EntityCountMap {
+  param([AllowNull()][object] $AnalysisJson)
+
+  $map = @{}
+  $entityIntelligence = Get-ObjectValue -Object $AnalysisJson -Name "entity_intelligence"
+  foreach ($item in @(Get-ObjectValue -Object $entityIntelligence -Name "top_entities")) {
+    $name = Get-ObjectValue -Object $item -Name "Name"
+    if (-not $name) { $name = Get-ObjectValue -Object $item -Name "name" }
+    if ([string]::IsNullOrWhiteSpace([string]$name) -or (Test-MetadataEntityName -Entity ([string]$name))) { continue }
+    $count = Get-ObjectNumber -Object $item -Names @("Count", "count", "Mentions", "mentions")
+    if ($count -le 0) { $count = 1.0 }
+    $map[[string]$name] = [Math]::Round($count, 2)
+  }
+
+  foreach ($category in @(Get-ObjectValue -Object $entityIntelligence -Name "categories")) {
+    foreach ($item in @(Get-ObjectValue -Object $category -Name "items")) {
+      $name = Get-ObjectValue -Object $item -Name "Name"
+      if (-not $name) { $name = Get-ObjectValue -Object $item -Name "name" }
+      if ([string]::IsNullOrWhiteSpace([string]$name) -or (Test-MetadataEntityName -Entity ([string]$name))) { continue }
+      $count = Get-ObjectNumber -Object $item -Names @("Count", "count", "Mentions", "mentions")
+      if ($count -le 0) { $count = 1.0 }
+      if (-not $map.ContainsKey([string]$name) -or [double]$map[[string]$name] -lt $count) {
+        $map[[string]$name] = [Math]::Round($count, 2)
+      }
+    }
+  }
+
+  if ($map.Count -eq 0) {
+    foreach ($record in @(Get-AnalysisRecordSet -AnalysisJson $AnalysisJson)) {
+      foreach ($entity in @(Get-ObjectValue -Object $record -Name "entities")) {
+        $name = Get-ObjectValue -Object $entity -Name "text"
+        if (-not $name) { $name = Get-ObjectValue -Object $entity -Name "Name" }
+        if ([string]::IsNullOrWhiteSpace([string]$name) -or (Test-MetadataEntityName -Entity ([string]$name))) { continue }
+        if (-not $map.ContainsKey([string]$name)) { $map[[string]$name] = 0.0 }
+        $map[[string]$name] = [Math]::Round(([double]$map[[string]$name] + 1.0), 2)
+      }
+    }
+  }
+
+  return $map
+}
+
+function New-DailyChangeComparison {
+  param(
+    [object] $AnalysisJson,
+    [datetime] $ReportDate,
+    [string] $ArchiveRoot
+  )
+
+  $previousInfo = Get-PreviousDailyArchiveJsonPath -ArchiveRoot $ArchiveRoot -ReportDate $ReportDate -LookbackDays 7
+  if (-not $previousInfo) {
+    return [pscustomobject][ordered]@{
+      available = $false
+      current_date = $ReportDate.ToString("yyyy-MM-dd")
+      previous_date = $null
+      previous_json_path = $null
+      note = "No prior daily archive was available for yesterday-vs-today comparison."
+      new_narratives = @()
+      continuing_narratives = @()
+      declining_narratives = @()
+      source_behavior_changes = @()
+      entity_changes = @()
+    }
+  }
+
+  try {
+    $previousJson = Get-Content -LiteralPath ([string]$previousInfo.path) -Raw | ConvertFrom-Json
+  }
+  catch {
+    return [pscustomobject][ordered]@{
+      available = $false
+      current_date = $ReportDate.ToString("yyyy-MM-dd")
+      previous_date = [string]$previousInfo.date
+      previous_json_path = [string]$previousInfo.path
+      note = "Prior daily archive existed but could not be parsed: $($_.Exception.Message)"
+      new_narratives = @()
+      continuing_narratives = @()
+      declining_narratives = @()
+      source_behavior_changes = @()
+      entity_changes = @()
+    }
+  }
+
+  $currentNarratives = @(Get-AnalysisNarrativeProfiles -AnalysisJson $AnalysisJson)
+  $previousNarratives = @(Get-AnalysisNarrativeProfiles -AnalysisJson $previousJson)
+  $newNarratives = New-Object System.Collections.Generic.List[object]
+  $continuingNarratives = New-Object System.Collections.Generic.List[object]
+  $matchedPrevious = New-Object System.Collections.Generic.HashSet[string]
+
+  foreach ($current in @($currentNarratives)) {
+    $match = Find-MatchingNarrativeProfile -Profile $current -Candidates $previousNarratives
+    if ($match) {
+      $previousTitle = [string](Get-ObjectValue -Object (Get-ObjectValue -Object $match -Name "profile") -Name "title")
+      [void]$matchedPrevious.Add($previousTitle.ToLowerInvariant())
+      $continuingNarratives.Add([pscustomobject][ordered]@{
+          narrative = $current.title
+          previous_narrative = $previousTitle
+          similarity = Get-ObjectValue -Object $match -Name "score"
+          note = "Continues from the prior archived report with overlapping entities/topics."
+        })
+    }
+    else {
+      $newNarratives.Add([pscustomobject][ordered]@{
+          narrative = $current.title
+          note = "New or newly promoted in today's validated/emerging narrative set."
+        })
+    }
+  }
+
+  $decliningNarratives = New-Object System.Collections.Generic.List[object]
+  foreach ($previous in @($previousNarratives)) {
+    if ($matchedPrevious.Contains(([string]$previous.title).ToLowerInvariant())) { continue }
+    $match = Find-MatchingNarrativeProfile -Profile $previous -Candidates $currentNarratives
+    if ($match) { continue }
+    $decliningNarratives.Add([pscustomobject][ordered]@{
+        narrative = $previous.title
+        note = "Present in the prior archive but not retained as a validated/emerging narrative today."
+      })
+  }
+
+  $currentSourceFrames = @(Get-SourceDominantFrameRows -AnalysisJson $AnalysisJson)
+  $previousSourceFrames = @(Get-SourceDominantFrameRows -AnalysisJson $previousJson)
+  $sourceChanges = New-Object System.Collections.Generic.List[object]
+  foreach ($currentSource in @($currentSourceFrames)) {
+    $source = [string]$currentSource.source
+    $previousSource = @($previousSourceFrames | Where-Object { [string]$_.source -eq $source } | Select-Object -First 1)
+    if ($previousSource.Count -eq 0) { continue }
+    $previousFrame = [string]$previousSource[0].dominant_frame
+    $todayFrame = [string]$currentSource.dominant_frame
+    if ($previousFrame -eq $todayFrame) { continue }
+    $sourceChanges.Add([pscustomobject][ordered]@{
+        source = $source
+        yesterday_frame = $previousFrame
+        today_frame = $todayFrame
+        interpretation = "$source shifted from $previousFrame emphasis yesterday to $todayFrame emphasis today within retained records."
+      })
+  }
+
+  $currentEntities = Get-EntityCountMap -AnalysisJson $AnalysisJson
+  $previousEntities = Get-EntityCountMap -AnalysisJson $previousJson
+  $entityChanges = New-Object System.Collections.Generic.List[object]
+  $entityNames = New-Object System.Collections.Generic.HashSet[string]
+  foreach ($key in @($currentEntities.Keys)) { [void]$entityNames.Add([string]$key) }
+  foreach ($key in @($previousEntities.Keys)) { [void]$entityNames.Add([string]$key) }
+  foreach ($entity in @($entityNames)) {
+    $today = if ($currentEntities.ContainsKey($entity)) { [double]$currentEntities[$entity] } else { 0.0 }
+    $yesterday = if ($previousEntities.ContainsKey($entity)) { [double]$previousEntities[$entity] } else { 0.0 }
+    if ($today -eq 0 -and $yesterday -eq 0) { continue }
+    $delta = [Math]::Round($today - $yesterday, 2)
+    if ([Math]::Abs($delta) -lt 1.0 -and -not ($today -gt 0 -and $yesterday -eq 0) -and -not ($today -eq 0 -and $yesterday -gt 0)) { continue }
+    $direction = if ($yesterday -eq 0 -and $today -gt 0) { "New" } elseif ($today -eq 0 -and $yesterday -gt 0) { "Dropped" } elseif ($delta -gt 0) { "Rising" } elseif ($delta -lt 0) { "Declining" } else { "Stable" }
+    $entityChanges.Add([pscustomobject][ordered]@{
+        entity = $entity
+        yesterday = $yesterday
+        today = $today
+        delta = $delta
+        direction = $direction
+      })
+  }
+
+  return [pscustomobject][ordered]@{
+    available = $true
+    current_date = $ReportDate.ToString("yyyy-MM-dd")
+    previous_date = [string]$previousInfo.date
+    previous_json_path = [string]$previousInfo.path
+    exact_yesterday = [bool]$previousInfo.exact_yesterday
+    day_gap = [int]$previousInfo.day_gap
+    note = if ([bool]$previousInfo.exact_yesterday) { "Compared with yesterday's archived daily intelligence JSON." } else { "Yesterday's archive was unavailable; compared with the latest prior archive within 7 days." }
+    new_narratives = @($newNarratives.ToArray() | Select-Object -First 8)
+    continuing_narratives = @($continuingNarratives.ToArray() | Select-Object -First 8)
+    declining_narratives = @($decliningNarratives.ToArray() | Select-Object -First 8)
+    source_behavior_changes = @($sourceChanges.ToArray() | Select-Object -First 8)
+    entity_changes = @($entityChanges.ToArray() | Sort-Object @{ Expression = { [Math]::Abs([double]$_.delta) }; Descending = $true } | Select-Object -First 12)
+  }
+}
+
+function New-DailyChangeMarkdown {
+  param([AllowNull()][object] $DailyChange)
+
+  $lines = New-Object System.Collections.Generic.List[string]
+  $lines.Add("## What Changed Since Yesterday")
+  $lines.Add("")
+  if (-not $DailyChange -or -not [bool](Get-ObjectValue -Object $DailyChange -Name "available")) {
+    $note = Get-ObjectValue -Object $DailyChange -Name "note"
+    if (-not $note) { $note = "No prior daily archive was available for comparison." }
+    $lines.Add($note)
+    return ($lines.ToArray() -join "`n")
+  }
+
+  $previousDate = Get-ObjectValue -Object $DailyChange -Name "previous_date"
+  $currentDate = Get-ObjectValue -Object $DailyChange -Name "current_date"
+  $note = Get-ObjectValue -Object $DailyChange -Name "note"
+  $lines.Add("Comparison basis: $previousDate to $currentDate. $note")
+  $lines.Add("")
+  $lines.Add("### Narrative Movement")
+  $lines.Add("")
+  $lines.Add("| Type | Narrative | Note |")
+  $lines.Add("| --- | --- | --- |")
+  $movementRows = New-Object System.Collections.Generic.List[object]
+  foreach ($row in @(Get-ObjectValue -Object $DailyChange -Name "new_narratives")) {
+    $movementRows.Add([pscustomobject]@{ Type = "New / promoted"; Narrative = Get-ObjectValue -Object $row -Name "narrative"; Note = Get-ObjectValue -Object $row -Name "note" })
+  }
+  foreach ($row in @(Get-ObjectValue -Object $DailyChange -Name "continuing_narratives")) {
+    $movementRows.Add([pscustomobject]@{ Type = "Continuing"; Narrative = Get-ObjectValue -Object $row -Name "narrative"; Note = Get-ObjectValue -Object $row -Name "note" })
+  }
+  foreach ($row in @(Get-ObjectValue -Object $DailyChange -Name "declining_narratives")) {
+    $movementRows.Add([pscustomobject]@{ Type = "Declining / not retained"; Narrative = Get-ObjectValue -Object $row -Name "narrative"; Note = Get-ObjectValue -Object $row -Name "note" })
+  }
+  if ($movementRows.Count -eq 0) {
+    $lines.Add("| No clear movement | - | Today's retained narratives broadly matched the prior archive. |")
+  }
+  else {
+    foreach ($row in @($movementRows.ToArray() | Select-Object -First 12)) {
+      $lines.Add("| $(ConvertTo-MarkdownCell $row.Type) | $(ConvertTo-MarkdownCell $row.Narrative) | $(ConvertTo-MarkdownCell $row.Note) |")
+    }
+  }
+
+  $lines.Add("")
+  $lines.Add("### Source Framing Shifts")
+  $lines.Add("")
+  $lines.Add("| Source | Yesterday | Today | Interpretation |")
+  $lines.Add("| --- | --- | --- | --- |")
+  $sourceRows = @(Get-ObjectValue -Object $DailyChange -Name "source_behavior_changes")
+  if ($sourceRows.Count -eq 0) {
+    $lines.Add("| No major source-frame shift detected | - | - | Retained source framing was broadly similar to the previous archive. |")
+  }
+  else {
+    foreach ($row in @($sourceRows | Select-Object -First 8)) {
+      $lines.Add("| $(ConvertTo-MarkdownCell (Get-ObjectValue -Object $row -Name 'source')) | $(ConvertTo-MarkdownCell (Get-ObjectValue -Object $row -Name 'yesterday_frame')) | $(ConvertTo-MarkdownCell (Get-ObjectValue -Object $row -Name 'today_frame')) | $(ConvertTo-MarkdownCell (Get-ObjectValue -Object $row -Name 'interpretation')) |")
+    }
+  }
+
+  $lines.Add("")
+  $lines.Add("### Entity Movement")
+  $lines.Add("")
+  $lines.Add("| Entity | Yesterday | Today | Direction |")
+  $lines.Add("| --- | ---: | ---: | --- |")
+  $entityRows = @(Get-ObjectValue -Object $DailyChange -Name "entity_changes")
+  if ($entityRows.Count -eq 0) {
+    $lines.Add("| No major entity movement detected | 0 | 0 | Stable |")
+  }
+  else {
+    foreach ($row in @($entityRows | Select-Object -First 10)) {
+      $lines.Add("| $(ConvertTo-MarkdownCell (Get-ObjectValue -Object $row -Name 'entity')) | $(ConvertTo-MarkdownCell (Get-ObjectValue -Object $row -Name 'yesterday')) | $(ConvertTo-MarkdownCell (Get-ObjectValue -Object $row -Name 'today')) | $(ConvertTo-MarkdownCell (Get-ObjectValue -Object $row -Name 'direction')) |")
+    }
+  }
+
+  return ($lines.ToArray() -join "`n")
+}
+
 function New-SourceBehaviorComparison {
   param(
     [object] $AnalysisJson,
@@ -3498,6 +3924,12 @@ function New-ProgrammaticTablesMarkdown {
 
   $lines.Add("# 4. Historical Source Behavior Comparison")
   $lines.Add("")
+  $dailyChange = Get-ObjectValue -Object $AnalysisJson -Name "daily_change_comparison"
+  $dailyChangeMarkdown = New-DailyChangeMarkdown -DailyChange $dailyChange
+  if (-not [string]::IsNullOrWhiteSpace($dailyChangeMarkdown)) {
+    $lines.Add($dailyChangeMarkdown)
+    $lines.Add("")
+  }
   if ($historicalBehavior -and [bool](Get-ObjectValue -Object $historicalBehavior -Name "available") -and $historicalRows.Count -gt 0) {
     $lines.Add("These metrics compare today's source-level frame distribution against the stored $lookbackDays-day behavior baseline. They describe observed framing and source-selection patterns, not motive or ideology.")
     $lines.Add("")
@@ -5227,6 +5659,7 @@ function New-FinalReportState {
     validated_stories = @(Get-ObjectValue -Object $AnalysisJson -Name "validated_stories")
     rejected_stories = @(Get-ObjectValue -Object $AnalysisJson -Name "rejected_stories")
     emerging_signals = @(Get-ObjectValue -Object $summary -Name "emerging_signals")
+    daily_change_comparison = Get-ObjectValue -Object $AnalysisJson -Name "daily_change_comparison"
     orphan_articles = @(Get-ObjectValue -Object $summary -Name "orphan_articles")
     article_dispositions = @($ArticleDispositionRows)
     narrative_candidates = @($NarrativeCandidateRows)
@@ -5469,6 +5902,7 @@ $articleDispositionDebugPath = "article_disposition_debug_$dateStamp.csv"
 $ollamaInputValidationPath = "ollama_input_validation_$dateStamp.json"
 $pipelineConsistencyCheckPath = "pipeline_consistency_check_$dateStamp.json"
 $finalReportStatePath = "final_report_state_$dateStamp.json"
+$dailyChangeComparisonPath = "daily_change_comparison_$dateStamp.json"
 $runTimestamp = Get-Date -Format "yyyyMMdd_HHmmss"
 $archiveMonth = $ReportDate.ToString("yyyy-MM")
 $archiveRunPath = Join-Path -Path (Join-Path -Path $ArchiveDirectory -ChildPath $archiveMonth) -ChildPath "$dateStamp`_$runTimestamp"
@@ -5521,6 +5955,7 @@ function Save-CurrentRunArchive {
       $ollamaInputValidationPath,
       $pipelineConsistencyCheckPath,
       $finalReportStatePath,
+      $dailyChangeComparisonPath,
       $reportMarkdownPath,
       $reportHtml,
       $reportPdf,
@@ -6021,6 +6456,10 @@ catch {
 }
 
 $analysisJsonForReport = Get-Content -LiteralPath $jsonPath -Raw | ConvertFrom-Json
+$dailyChangeComparison = New-DailyChangeComparison -AnalysisJson $analysisJsonForReport -ReportDate $ReportDate -ArchiveRoot $NewsArchiveDirectory
+$analysisJsonForReport | Add-Member -NotePropertyName "daily_change_comparison" -NotePropertyValue $dailyChangeComparison -Force
+$dailyChangeComparison | ConvertTo-Json -Depth 12 | Set-Content -LiteralPath $dailyChangeComparisonPath -Encoding UTF8
+$generatedFiles.Add($dailyChangeComparisonPath)
 $articleDispositionRows = @(Get-ArticleDispositionRows -AnalysisJson $analysisJsonForReport -QualityDebugCsvPath $qualityDebugCsvPath)
 $narrativeCandidateRows = @(Get-NarrativeCandidateRows -DispositionRows $articleDispositionRows)
 $analysisJsonForReport | Add-Member -NotePropertyName "article_dispositions" -NotePropertyValue @($articleDispositionRows) -Force
