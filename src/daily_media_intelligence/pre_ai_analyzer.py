@@ -5,7 +5,9 @@ from __future__ import annotations
 import argparse
 import csv
 import json
+import math
 import re
+from collections import Counter
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any
@@ -23,7 +25,7 @@ from .clustering import (
 from .dedupe import dedupe_records, normalize_title
 from .diagnostics import write_cluster_assignment_debug_csv, write_quality_debug_csv
 from .entities import entity_counts, extract_entities, load_spacy_pipeline, split_entity_tables
-from .framing import classify_frames, get_source_group
+from .framing import SOURCE_GROUP_ORDER, classify_frames, get_source_group
 from .relevance import clean_text, relevance_score, strip_boilerplate, validate_category
 
 
@@ -62,6 +64,9 @@ class SemanticRecord:
     source_group: str
     used_in_framing_analysis: bool
     duplicate_key: str
+    source_mix_status: str = "not_evaluated"
+    source_mix_reason: str = ""
+    source_mix_round: int = 0
     dedupe_group: str = ""
     cluster_id: str = ""
     cluster_name: str = ""
@@ -315,6 +320,9 @@ def record_to_json(record: SemanticRecord) -> dict[str, Any]:
         "frame_evidence_terms": record.frame_evidence_terms,
         "source_group": record.source_group,
         "used_in_framing_analysis": record.used_in_framing_analysis,
+        "source_mix_status": record.source_mix_status,
+        "source_mix_reason": record.source_mix_reason,
+        "source_mix_round": record.source_mix_round,
         "cluster_id": record.cluster_id,
         "cluster_name": record.cluster_name,
         "cluster_confidence": record.cluster_confidence,
@@ -327,6 +335,172 @@ def record_to_json(record: SemanticRecord) -> dict[str, Any]:
         "exclude_from_narrative": record.exclude_from_narrative,
         "used_in_narrative": bool(record.used_for_analysis and record.cluster_id and not record.exclude_from_narrative),
         "included_in_appendix": bool(record.used_for_analysis and record.cluster_id and not record.exclude_from_narrative),
+    }
+
+
+SOURCE_GROUP_MAX_SHARE = {
+    "AP/Reuters": 0.40,
+    "CNN/NBC": 0.30,
+    "Fox": 0.30,
+    "BBC/France24/Guardian": 0.35,
+    "Al Jazeera": 0.25,
+    "CNBC/Bloomberg/FT/WSJ": 0.30,
+    "Other": 0.20,
+}
+SOURCE_MAX_SHARE = 0.25
+METADATA_ONLY_MAX_SHARE = 0.35
+
+
+def source_role_priority(record: SemanticRecord) -> float:
+    score = 0.0
+    if record.source_role == "primary_grounding":
+        score += 2.0
+    elif record.source_role == "supporting_source":
+        score += 1.0
+    if record.access_status == "full_text":
+        score += 1.0
+    return score
+
+
+def quality_sort_key(record: SemanticRecord) -> tuple[float, float, float, int]:
+    return (
+        record.quality_score,
+        source_role_priority(record),
+        record.content_weight,
+        len(record.text),
+    )
+
+
+def source_group_cap(group: str, limit: int) -> int:
+    share = SOURCE_GROUP_MAX_SHARE.get(group, SOURCE_GROUP_MAX_SHARE["Other"])
+    return max(1, math.ceil(limit * share))
+
+
+def source_cap(limit: int) -> int:
+    return max(2, math.ceil(limit * SOURCE_MAX_SHARE))
+
+
+def metadata_cap(limit: int) -> int:
+    return max(1, math.ceil(limit * METADATA_ONLY_MAX_SHARE))
+
+
+def selected_mix_counts(records: list[SemanticRecord]) -> dict[str, Any]:
+    return {
+        "source_groups": dict(Counter(record.source_group for record in records)),
+        "sources": dict(Counter(record.source for record in records)),
+        "metadata_only": sum(1 for record in records if record.access_status == "metadata_only"),
+        "full_text": sum(1 for record in records if record.access_status == "full_text"),
+    }
+
+
+def select_quality_records_balanced(records: list[SemanticRecord], limit: int) -> tuple[list[SemanticRecord], dict[str, Any]]:
+    ordered = sorted(records, key=quality_sort_key, reverse=True)
+    if limit <= 0 or len(ordered) <= limit:
+        for record in ordered:
+            record.source_mix_status = "selected"
+            record.source_mix_reason = "within quality limit; balance cap not needed"
+            record.source_mix_round = 0
+        return ordered, {
+            "applied": False,
+            "max_quality_records": limit,
+            "selected_records": len(ordered),
+            "excluded_by_balance": 0,
+            "relaxed_fill_count": 0,
+            "counts": selected_mix_counts(ordered),
+        }
+
+    group_caps = {group: source_group_cap(group, limit) for group in SOURCE_GROUP_ORDER}
+    per_source_cap = source_cap(limit)
+    per_metadata_cap = metadata_cap(limit)
+    selected: list[SemanticRecord] = []
+    selected_ids: set[int] = set()
+    group_counts: Counter[str] = Counter()
+    source_counts: Counter[str] = Counter()
+    metadata_count = 0
+    relaxed_fill_count = 0
+
+    def add_record(record: SemanticRecord, reason: str, round_number: int) -> bool:
+        nonlocal metadata_count
+        if record.index in selected_ids:
+            return False
+        selected.append(record)
+        selected_ids.add(record.index)
+        group_counts[record.source_group] += 1
+        source_counts[record.source] += 1
+        if record.access_status == "metadata_only":
+            metadata_count += 1
+        record.source_mix_status = "selected"
+        record.source_mix_reason = reason
+        record.source_mix_round = round_number
+        return True
+
+    def can_add(record: SemanticRecord, relaxed: bool = False) -> tuple[bool, str]:
+        group = record.source_group or "Other"
+        source = record.source or "Unknown"
+        group_limit = group_caps.get(group, group_caps["Other"])
+        source_limit = per_source_cap
+        metadata_limit = per_metadata_cap
+        if relaxed:
+            group_limit = max(group_limit, math.ceil(limit * 0.45))
+            source_limit = max(source_limit, math.ceil(limit * 0.40))
+            metadata_limit = max(metadata_limit, math.ceil(limit * 0.50))
+        if group_counts[group] >= group_limit:
+            return False, f"source group cap reached: {group}"
+        if source_counts[source] >= source_limit:
+            return False, f"source cap reached: {source}"
+        if record.access_status == "metadata_only" and metadata_count >= metadata_limit:
+            return False, "metadata-only cap reached"
+        return True, ""
+
+    # Seed the set with the strongest record from each represented source group.
+    for group in SOURCE_GROUP_ORDER:
+        if len(selected) >= limit:
+            break
+        group_records = [record for record in ordered if record.source_group == group and record.index not in selected_ids]
+        if not group_records:
+            continue
+        candidate = group_records[0]
+        ok, _ = can_add(candidate)
+        if ok:
+            add_record(candidate, "source mix seed: represented source group", 1)
+
+    # Fill by quality while preserving source-group and source caps.
+    for record in ordered:
+        if len(selected) >= limit:
+            break
+        ok, _ = can_add(record)
+        if ok:
+            add_record(record, "selected by quality within source mix caps", 2)
+
+    # If the archive is narrow, relax caps enough to avoid sending too little data.
+    for record in ordered:
+        if len(selected) >= limit:
+            break
+        ok, _ = can_add(record, relaxed=True)
+        if ok:
+            relaxed_fill_count += 1
+            add_record(record, "selected during relaxed source mix fill", 3)
+
+    for record in ordered:
+        if record.index in selected_ids:
+            continue
+        _, reason = can_add(record)
+        record.source_mix_status = "excluded"
+        record.source_mix_reason = reason or "outside max-quality-records after source mix balancing"
+        record.source_mix_round = 0
+
+    return selected, {
+        "applied": True,
+        "max_quality_records": limit,
+        "selected_records": len(selected),
+        "candidate_records": len(ordered),
+        "excluded_by_balance": len(ordered) - len(selected),
+        "relaxed_fill_count": relaxed_fill_count,
+        "group_caps": group_caps,
+        "source_cap": per_source_cap,
+        "metadata_only_cap": per_metadata_cap,
+        "counts": selected_mix_counts(selected),
+        "rule": "Seed represented source groups, then fill by quality while capping dominant source groups, individual sources, and metadata-only records.",
     }
 
 
@@ -346,18 +520,23 @@ def build_output(args: argparse.Namespace) -> tuple[dict[str, Any], list[Semanti
 
     quality_records = sorted(
         [record for record in deduped if record.used_for_analysis],
-        key=lambda item: (item.quality_score, item.content_weight, len(item.text)),
+        key=quality_sort_key,
         reverse=True,
     )
-    if args.max_quality_records > 0:
-        selected_ids = {record.index for record in quality_records[: args.max_quality_records]}
-        for record in quality_records[args.max_quality_records :]:
-            record.used_for_analysis = False
-            record.kept_or_rejected = "rejected"
+    analysis_records, source_mix_summary = select_quality_records_balanced(
+        quality_records,
+        args.max_quality_records,
+    )
+    selected_ids = {record.index for record in analysis_records}
+    for record in quality_records:
+        if record.index in selected_ids:
+            continue
+        record.used_for_analysis = False
+        record.kept_or_rejected = "rejected"
+        if record.source_mix_reason:
+            record.reject_reason = f"source mix balance: {record.source_mix_reason}"
+        else:
             record.reject_reason = "outside max-quality-records cutoff"
-        analysis_records = [record for record in quality_records if record.index in selected_ids]
-    else:
-        analysis_records = quality_records
 
     texts = [f"{record.title}. {record.description}. {record.text[:1800]}" for record in analysis_records]
     embeddings, embedding_backend = build_embeddings(
@@ -390,12 +569,14 @@ def build_output(args: argparse.Namespace) -> tuple[dict[str, Any], list[Semanti
             "cluster_threshold": args.cluster_threshold,
             "min_score": args.min_score,
             "max_quality_records": args.max_quality_records,
+            "source_mix_balanced": bool(source_mix_summary.get("applied")),
         },
         "guidance": {
             "usage": "Use this pre-AI quality layer as the filtered source of narrative, relevance, entity, dedupe, and density signals.",
             "density_rule": "Coverage density is precomputed from source records; do not estimate density from prose.",
             "evidence_rule": "Metadata-only records support entity/topic/narrative detection but are weaker evidence for detailed claims.",
             "category_confidence_rule": "Records marked Low-confidence miscellaneous article are excluded from narrative generation.",
+            "source_mix_rule": "Records sent to Ollama are balanced across source groups; dominant outlets are capped so one source cannot flood narrative generation.",
             "appendix_rule": "Only records with used_for_analysis=true should appear in the final appendix.",
         },
         "entity_intelligence": {
@@ -408,6 +589,7 @@ def build_output(args: argparse.Namespace) -> tuple[dict[str, Any], list[Semanti
         "duplicate_groups": duplicate_groups,
         "semantic_narrative_clusters": [asdict(cluster) for cluster in narrative_clusters],
         "source_density": coverage_density(analysis_records),
+        "source_mix_balance": source_mix_summary,
         "records": [record_to_json(record) for record in records],
         "used_records": [record_to_json(record) for record in analysis_records],
     }
