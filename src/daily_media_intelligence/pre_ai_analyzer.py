@@ -23,7 +23,14 @@ from .clustering import (
     topic_counts,
 )
 from .dedupe import dedupe_records, normalize_title
-from .diagnostics import write_cluster_assignment_debug_csv, write_quality_debug_csv
+from .diagnostics import (
+    write_candidate_narratives_debug_csv,
+    write_cluster_assignment_debug_csv,
+    write_narrative_assembly_pool_debug_csv,
+    write_quality_debug_csv,
+    write_rejected_after_assembly_debug_csv,
+    write_rescued_articles_debug_csv,
+)
 from .entities import entity_counts, extract_entities, load_spacy_pipeline, split_entity_tables
 from .framing import SOURCE_GROUP_ORDER, classify_frames, get_source_group
 from .relevance import clean_text, relevance_score, strip_boilerplate, validate_category
@@ -64,6 +71,13 @@ class SemanticRecord:
     source_group: str
     used_in_framing_analysis: bool
     duplicate_key: str
+    assembly_pool_eligible: bool = False
+    assembly_pool_reason: str = ""
+    assembly_rejection_reason: str = ""
+    candidate_id: str = ""
+    canonical_story_name: str = ""
+    promotion_status: str = ""
+    evidence_strength: str = ""
     source_mix_status: str = "not_evaluated"
     source_mix_reason: str = ""
     source_mix_round: int = 0
@@ -151,6 +165,75 @@ def load_csv_rows(path: Path) -> list[dict[str, Any]]:
         return list(csv.DictReader(handle))
 
 
+def entity_values(entities: list[dict[str, str]], labels: set[str] | None = None) -> list[str]:
+    values: list[str] = []
+    for entity in entities:
+        label = str(entity.get("label", ""))
+        text = clean_text(str(entity.get("text", "")))
+        if not text:
+            continue
+        if labels and label not in labels:
+            continue
+        values.append(text)
+    return sorted(set(values))
+
+
+def assembly_signal_count(
+    entities: list[dict[str, str]],
+    topics: list[str],
+    frames: list[str],
+    relevance_positive_signals: list[str],
+    text: str,
+) -> int:
+    countries = entity_values(entities, {"COUNTRY"})
+    named_entities = entity_values(entities, {"COUNTRY", "ORGANIZATION", "MILITARY_GROUP", "PERSON", "COMPANY"})
+    useful_topics = [topic for topic in topics if topic and topic != "General News"]
+    useful_frames = [frame for frame in frames if frame and frame != "Low-confidence"]
+    event_terms = re.findall(
+        r"\b(ceasefire|negotiation|talks|sanctions|strike|missile|drone|war|election|court|lawsuit|oil|hormuz|opec|outbreak|immigration|nato|hezbollah|gaza|ukraine|russia|iran|israel)\b",
+        text,
+        flags=re.IGNORECASE,
+    )
+    count = 0
+    if countries:
+        count += 1
+    if len(named_entities) >= 2:
+        count += 1
+    if useful_topics:
+        count += 1
+    if useful_frames:
+        count += 1
+    if relevance_positive_signals:
+        count += 1
+    if event_terms:
+        count += 1
+    return count
+
+
+def assembly_pool_decision(
+    blocking_reasons: list[str],
+    delayed_reasons: list[str],
+    signal_count: int,
+    relevance_value: float,
+    min_score: float,
+) -> tuple[bool, str, str]:
+    if blocking_reasons:
+        return False, "Rejected before assembly: " + "; ".join(blocking_reasons), "; ".join(blocking_reasons)
+    if relevance_value >= min_score:
+        if delayed_reasons:
+            return True, "Assembly eligible; delayed final validation for " + "; ".join(delayed_reasons), ""
+        return True, "Assembly eligible: passed relevance/category gates", ""
+    if signal_count >= 2:
+        reason = f"Assembly eligible: entity/geography/frame signal count {signal_count} preserved article below normal relevance threshold"
+        if delayed_reasons:
+            reason += "; delayed final validation for " + "; ".join(delayed_reasons)
+        return True, reason, ""
+    rejection = "Rejected before assembly: relevance below minimal floor and insufficient entity/geography/frame signal"
+    if delayed_reasons:
+        rejection += "; " + "; ".join(delayed_reasons)
+    return False, rejection, rejection
+
+
 def normalize_record(row: dict[str, Any], index: int, nlp: Any, min_score: float) -> SemanticRecord | None:
     title = row_value(row, "title", "headline")
     description = row_value(row, "description", "summary", "content")
@@ -198,25 +281,43 @@ def normalize_record(row: dict[str, Any], index: int, nlp: Any, min_score: float
         content_weight=content_weight,
     )
 
-    reject_reasons: list[str] = []
+    blocking_reasons: list[str] = []
+    delayed_reasons: list[str] = []
     if re.search(r"\b(trump'?s health|reason to worry about trump|opinion|commentary|profile)\b", title, re.IGNORECASE) and re.search(
         r"\b(health|age|fitness|medical)\b", title_description_text, re.IGNORECASE
     ):
-        reject_reasons.append("low-value health/opinion commentary")
+        blocking_reasons.append("low-value health/opinion commentary")
     if relevance.hard_rejected:
-        reject_reasons.append(relevance.reject_reason or "hard reject")
+        blocking_reasons.append(relevance.reject_reason or "hard reject")
     if stripped_boilerplate and len(text) < 220:
-        reject_reasons.append("boilerplate/short content")
+        blocking_reasons.append("boilerplate/short content")
     if stripped_description_boilerplate and len(article_text) < 220:
-        reject_reasons.append("boilerplate description")
-    if relevance.score < min_score:
-        reject_reasons.append(f"relevance below {min_score:g}")
+        blocking_reasons.append("boilerplate description")
+    minimal_floor = max(3.0, min_score * 0.5)
+    if relevance.score < minimal_floor:
+        blocking_reasons.append(f"relevance below minimal floor {minimal_floor:g}")
+    elif relevance.score < min_score:
+        delayed_reasons.append(f"relevance below {min_score:g}")
     if not category.validated:
-        reject_reasons.append("low-confidence category")
+        delayed_reasons.append("low-confidence category")
     elif category.confidence < 70.0:
-        reject_reasons.append("category confidence below 70")
+        delayed_reasons.append("category confidence below 70")
 
-    used = not reject_reasons
+    signal_count = assembly_signal_count(
+        entities=entities,
+        topics=topics,
+        frames=frame_profile.frames,
+        relevance_positive_signals=relevance.positive_signals,
+        text=classification_text,
+    )
+    assembly_eligible, assembly_reason, assembly_rejection = assembly_pool_decision(
+        blocking_reasons=blocking_reasons,
+        delayed_reasons=delayed_reasons,
+        signal_count=signal_count,
+        relevance_value=relevance.score,
+        min_score=min_score,
+    )
+    used = assembly_eligible
     record = SemanticRecord(
         index=index,
         title=title,
@@ -237,7 +338,7 @@ def normalize_record(row: dict[str, Any], index: int, nlp: Any, min_score: float
         used_for_analysis=used,
         low_value_reason="; ".join(relevance.negative_signals),
         kept_or_rejected="kept" if used else "rejected",
-        reject_reason="; ".join(reason for reason in reject_reasons if reason),
+        reject_reason=assembly_rejection,
         article_category=category.label,
         article_category_confidence=category.confidence,
         article_category_signals=category.signals,
@@ -251,6 +352,9 @@ def normalize_record(row: dict[str, Any], index: int, nlp: Any, min_score: float
         source_group=source_group,
         used_in_framing_analysis=bool(used and frame_profile.confidence >= 60.0),
         duplicate_key=normalize_title(title) or url.lower(),
+        assembly_pool_eligible=assembly_eligible,
+        assembly_pool_reason=assembly_reason,
+        assembly_rejection_reason=assembly_rejection,
         cluster_confidence=100.0,
         extra=dict(row),
     )
@@ -272,18 +376,112 @@ def assign_cluster_metadata(records: list[SemanticRecord], clusters: list[Any]) 
     by_index = {record.index: record for record in records}
     for cluster_number, cluster in enumerate(clusters, start=1):
         cluster_id = f"C{cluster_number}"
+        evidence_strength = cluster_evidence_strength([by_index[index] for index in cluster.record_indices if index in by_index])
+        promotion_status = cluster_promotion_status([by_index[index] for index in cluster.record_indices if index in by_index], evidence_strength, contamination_rate=0.0)
         for record_index in cluster.record_indices:
             record = by_index.get(record_index)
             if record:
                 record.cluster_id = cluster_id
                 record.cluster_name = cluster.name
+                record.candidate_id = cluster_id
+                record.canonical_story_name = cluster.name
+                record.promotion_status = promotion_status
+                record.evidence_strength = evidence_strength
                 if not record.cluster_confidence:
                     record.cluster_confidence = 100.0 if len(cluster.record_indices) == 1 else 75.0
 
     for record in records:
-        if record.used_for_analysis and not record.cluster_id:
+        if record.assembly_pool_eligible and not record.cluster_id:
             record.exclude_from_narrative = True
             record.cluster_reject_reason = record.cluster_reject_reason or "No validated narrative cluster"
+            record.used_for_analysis = False
+            record.kept_or_rejected = "rejected"
+            record.reject_reason = "rejected after assembly: no validated narrative cluster"
+            record.assembly_rejection_reason = record.reject_reason
+
+
+def cluster_evidence_strength(items: list[SemanticRecord]) -> str:
+    if not items:
+        return "Weak"
+    sources = {record.source for record in items if record.source}
+    source_groups = {record.source_group for record in items if record.source_group}
+    countries = set().union(*(entity_values(record.entities, {"COUNTRY"}) for record in items))
+    entities = set().union(*(entity_values(record.entities, {"COUNTRY", "ORGANIZATION", "MILITARY_GROUP", "PERSON", "COMPANY"}) for record in items))
+    has_shared_signal = bool(countries or entities)
+    if len(items) >= 5 and len(source_groups) >= 3 and has_shared_signal:
+        return "Very Strong"
+    if len(items) >= 3 and len(source_groups) >= 2 and has_shared_signal:
+        return "Strong"
+    if len(items) >= 2 and len(sources) >= 2 and has_shared_signal:
+        return "Moderate"
+    return "Weak"
+
+
+def cluster_promotion_status(items: list[SemanticRecord], evidence_strength: str, contamination_rate: float = 0.0) -> str:
+    sources = {record.source for record in items if record.source}
+    source_groups = {record.source_group for record in items if record.source_group}
+    countries = set().union(*(entity_values(record.entities, {"COUNTRY"}) for record in items))
+    entities = set().union(*(entity_values(record.entities, {"COUNTRY", "ORGANIZATION", "MILITARY_GROUP", "PERSON", "COMPANY"}) for record in items))
+    avg_relevance = sum(record.quality_score for record in items) / max(1, len(items))
+    if evidence_strength in {"Strong", "Very Strong"} and len(sources) >= 2 and len(source_groups) >= 2 and contamination_rate <= 25.0:
+        return "Top Story Candidate"
+    if evidence_strength == "Moderate" and len(sources) >= 2 and (countries or entities):
+        return "Other Notable Development"
+    if evidence_strength == "Weak" and avg_relevance >= 30:
+        return "Emerging Signal"
+    if len(items) >= 2 or avg_relevance >= 25:
+        return "Near-Miss Narrative"
+    return "Rejected After Assembly"
+
+
+def candidate_narratives_from_clusters(clusters: list[Any], records: list[SemanticRecord]) -> list[dict[str, Any]]:
+    by_index = {record.index: record for record in records}
+    candidates: list[dict[str, Any]] = []
+    for cluster_number, cluster in enumerate(clusters, start=1):
+        items = [by_index[index] for index in cluster.record_indices if index in by_index]
+        if not items:
+            continue
+        sources = sorted({record.source for record in items if record.source})
+        source_groups = sorted({record.source_group for record in items if record.source_group})
+        shared_entities = entity_counts(items)[:10]
+        shared_countries = entity_counts(items, {"COUNTRY"}, 10)
+        shared_organizations = entity_counts(items, {"ORGANIZATION", "MILITARY_GROUP", "COMPANY"}, 10)
+        frames = Counter(frame for record in items for frame in record.frames if frame != "Low-confidence")
+        avg_relevance = round(sum(record.quality_score for record in items) / max(1, len(items)), 1)
+        evidence_strength = cluster_evidence_strength(items)
+        promotion_status = cluster_promotion_status(items, evidence_strength, contamination_rate=0.0)
+        candidates.append(
+            {
+                "candidate_id": f"C{cluster_number}",
+                "canonical_story_name": cluster.name,
+                "display_title": cluster.name,
+                "articles": [
+                    {
+                        "index": record.index,
+                        "title": record.title,
+                        "source": record.source,
+                        "relevance_score": record.quality_score,
+                        "original_issue": record.assembly_pool_reason if "delayed final validation" in record.assembly_pool_reason else "",
+                    }
+                    for record in sorted(items, key=quality_sort_key, reverse=True)
+                ],
+                "article_count": len(items),
+                "source_count": len(sources),
+                "source_group_count": len(source_groups),
+                "sources": sources,
+                "source_groups": source_groups,
+                "shared_entities": shared_entities,
+                "shared_countries": shared_countries,
+                "shared_organizations": shared_organizations,
+                "dominant_frames": [{"frame": frame, "count": count} for frame, count in frames.most_common(6)],
+                "average_relevance": avg_relevance,
+                "evidence_strength": evidence_strength,
+                "contamination_rate": 0.0,
+                "promotion_status": promotion_status,
+                "rejection_reason": "" if promotion_status != "Rejected After Assembly" else "No narrative fit or insufficient shared signal",
+            }
+        )
+    return candidates
 
 
 def record_to_json(record: SemanticRecord) -> dict[str, Any]:
@@ -320,6 +518,13 @@ def record_to_json(record: SemanticRecord) -> dict[str, Any]:
         "frame_evidence_terms": record.frame_evidence_terms,
         "source_group": record.source_group,
         "used_in_framing_analysis": record.used_in_framing_analysis,
+        "assembly_pool_eligible": record.assembly_pool_eligible,
+        "assembly_pool_reason": record.assembly_pool_reason,
+        "assembly_rejection_reason": record.assembly_rejection_reason,
+        "candidate_id": record.candidate_id,
+        "canonical_story_name": record.canonical_story_name,
+        "promotion_status": record.promotion_status,
+        "evidence_strength": record.evidence_strength,
         "source_mix_status": record.source_mix_status,
         "source_mix_reason": record.source_mix_reason,
         "source_mix_round": record.source_mix_round,
@@ -509,26 +714,43 @@ def build_output(args: argparse.Namespace) -> tuple[dict[str, Any], list[Semanti
     nlp, spacy_pipeline = load_spacy_pipeline()
     records = load_records(input_path, nlp=nlp, min_score=args.min_score, max_records=args.max_records)
 
-    preliminary = [record for record in records if record.used_for_analysis]
-    deduped, duplicate_groups = dedupe_records(preliminary)
-    duplicate_indices = {record.index for record in preliminary} - {record.index for record in deduped}
+    assembly_records = [record for record in records if record.assembly_pool_eligible]
+    deduped, duplicate_groups = dedupe_records(assembly_records)
+    duplicate_indices = {record.index for record in assembly_records} - {record.index for record in deduped}
     for record in records:
         if record.index in duplicate_indices:
             record.used_for_analysis = False
             record.kept_or_rejected = "rejected"
             record.reject_reason = "duplicate"
+            record.assembly_pool_eligible = False
+            record.assembly_rejection_reason = "duplicate"
 
-    quality_records = sorted(
-        [record for record in deduped if record.used_for_analysis],
+    assembly_texts = [f"{record.title}. {record.description}. {record.text[:1800]}" for record in deduped]
+    assembly_embeddings, embedding_backend = build_embeddings(
+        texts=assembly_texts,
+        model_name=args.model,
+        allow_model_download=args.allow_model_download,
+    )
+    raw_assembly_clusters = cluster_records(deduped, assembly_embeddings, threshold=args.cluster_threshold) if deduped else []
+    assembly_clusters = summarize_clusters(raw_assembly_clusters, top_n=max(args.top_n, 12))
+    assign_cluster_metadata(records, assembly_clusters)
+    candidate_narratives = candidate_narratives_from_clusters(assembly_clusters, records)
+
+    validated_after_assembly = sorted(
+        [
+            record
+            for record in deduped
+            if record.used_for_analysis and record.cluster_id and not record.exclude_from_narrative and record.promotion_status != "Rejected After Assembly"
+        ],
         key=quality_sort_key,
         reverse=True,
     )
     analysis_records, source_mix_summary = select_quality_records_balanced(
-        quality_records,
+        validated_after_assembly,
         args.max_quality_records,
     )
     selected_ids = {record.index for record in analysis_records}
-    for record in quality_records:
+    for record in validated_after_assembly:
         if record.index in selected_ids:
             continue
         record.used_for_analysis = False
@@ -539,11 +761,13 @@ def build_output(args: argparse.Namespace) -> tuple[dict[str, Any], list[Semanti
             record.reject_reason = "outside max-quality-records cutoff"
 
     texts = [f"{record.title}. {record.description}. {record.text[:1800]}" for record in analysis_records]
-    embeddings, embedding_backend = build_embeddings(
+    embeddings, final_embedding_backend = build_embeddings(
         texts=texts,
         model_name=args.model,
         allow_model_download=args.allow_model_download,
     )
+    if final_embedding_backend != "none":
+        embedding_backend = final_embedding_backend
     raw_clusters = cluster_records(analysis_records, embeddings, threshold=args.cluster_threshold) if analysis_records else []
     narrative_clusters = summarize_clusters(raw_clusters, top_n=args.top_n)
     assign_cluster_metadata(records, narrative_clusters)
@@ -561,6 +785,7 @@ def build_output(args: argparse.Namespace) -> tuple[dict[str, Any], list[Semanti
             "input_file": input_path.name,
             "records_input": len(records),
             "records_used_for_analysis": len(analysis_records),
+            "records_in_assembly_pool": len(deduped),
             "records_downweighted_or_excluded": len(records) - len(analysis_records),
             "records_clustered": len(clustered_record_ids),
             "records_sent_to_ollama": len(analysis_records),
@@ -576,6 +801,7 @@ def build_output(args: argparse.Namespace) -> tuple[dict[str, Any], list[Semanti
             "density_rule": "Coverage density is precomputed from source records; do not estimate density from prose.",
             "evidence_rule": "Metadata-only records support entity/topic/narrative detection but are weaker evidence for detailed claims.",
             "category_confidence_rule": "Records marked Low-confidence miscellaneous article are excluded from narrative generation.",
+            "narrative_assembly_rule": "Hard junk is rejected first, then entity/geography/frame signals build a narrative assembly pool before category-based final rejection.",
             "source_mix_rule": "Records sent to Ollama are balanced across source groups; dominant outlets are capped so one source cannot flood narrative generation.",
             "appendix_rule": "Only records with used_for_analysis=true should appear in the final appendix.",
         },
@@ -588,6 +814,43 @@ def build_output(args: argparse.Namespace) -> tuple[dict[str, Any], list[Semanti
         },
         "duplicate_groups": duplicate_groups,
         "semantic_narrative_clusters": [asdict(cluster) for cluster in narrative_clusters],
+        "narrative_assembly": {
+            "available": True,
+            "assembly_pool_count": len(deduped),
+            "candidate_narrative_count": len(candidate_narratives),
+            "rescued_article_count": sum(
+                1
+                for record in records
+                if record.used_for_analysis and record.cluster_id and "delayed final validation" in record.assembly_pool_reason
+            ),
+            "rejected_after_assembly_count": sum(
+                1
+                for record in records
+                if record.assembly_pool_eligible and not record.used_for_analysis and "source mix balance" not in record.reject_reason
+            ),
+            "assembly_pool": [record_to_json(record) for record in records if record.assembly_pool_eligible or record.assembly_rejection_reason],
+            "candidate_narratives": candidate_narratives,
+            "rescued_articles": [
+                {
+                    "title": record.title,
+                    "source": record.source,
+                    "original_issue": record.assembly_pool_reason,
+                    "rescued_into_narrative": record.cluster_name,
+                    "reason": "Entity/geography/frame overlap kept this article after delayed category validation.",
+                }
+                for record in records
+                if record.used_for_analysis and record.cluster_id and "delayed final validation" in record.assembly_pool_reason
+            ],
+            "rejected_after_assembly": [
+                {
+                    "title": record.title,
+                    "source": record.source,
+                    "reason": record.reject_reason or record.cluster_reject_reason or record.assembly_rejection_reason,
+                }
+                for record in records
+                if record.assembly_pool_eligible and not record.used_for_analysis and "source mix balance" not in record.reject_reason
+            ],
+        },
         "source_density": coverage_density(analysis_records),
         "source_mix_balance": source_mix_summary,
         "records": [record_to_json(record) for record in records],
@@ -635,6 +898,30 @@ def main(argv: list[str] | None = None) -> None:
             cluster_name = f"{debug_path.stem}_cluster_assignment{debug_path.suffix}"
         cluster_debug_path = debug_path.with_name(cluster_name)
         write_cluster_assignment_debug_csv(cluster_debug_path, records)
+
+        def sibling_debug_path(prefix: str) -> Path:
+            name = debug_path.name.replace("quality_debug", prefix)
+            if name == debug_path.name:
+                name = f"{debug_path.stem}_{prefix}{debug_path.suffix}"
+            return debug_path.with_name(name)
+
+        narrative_assembly = output.get("narrative_assembly", {})
+        write_narrative_assembly_pool_debug_csv(
+            sibling_debug_path("narrative_assembly_pool_debug"),
+            records,
+        )
+        write_candidate_narratives_debug_csv(
+            sibling_debug_path("candidate_narratives_debug"),
+            list(narrative_assembly.get("candidate_narratives", [])),
+        )
+        write_rescued_articles_debug_csv(
+            sibling_debug_path("rescued_articles_debug"),
+            list(narrative_assembly.get("rescued_articles", [])),
+        )
+        write_rejected_after_assembly_debug_csv(
+            sibling_debug_path("rejected_after_assembly_debug"),
+            list(narrative_assembly.get("rejected_after_assembly", [])),
+        )
     print(
         "Python pre-AI analysis complete: "
         f"{output['metadata']['records_used_for_analysis']} records, "

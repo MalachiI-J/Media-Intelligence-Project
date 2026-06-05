@@ -109,6 +109,28 @@ The balancer:
 
 Use `-KeepDebugFiles` when you want to inspect why a strong article was selected or excluded by source-mix balancing.
 
+## Narrative Assembly Engine
+
+The pre-AI layer now gives articles a narrative-building pass before final category-based rejection. Hard junk, boilerplate, duplicate filler, and low-value entertainment/lifestyle records are still rejected early, but entity-rich or geography-rich records can enter an assembly pool even when the first category label is uncertain.
+
+The assembly engine:
+
+- groups records by shared countries, organizations, entities, frames, and event terms
+- promotes strong groups into top-story candidates
+- routes moderate groups into secondary or other notable developments
+- keeps weak but meaningful single-source signals visible as monitored developments
+- rejects records only after they fail narrative-fit validation
+
+When `-KeepDebugFiles` is enabled, inspect:
+
+- `narrative_assembly_pool_debug_YYYY-MM-DD.csv`
+- `candidate_narratives_debug_YYYY-MM-DD.csv`
+- `rescued_articles_debug_YYYY-MM-DD.csv`
+- `rejected_after_assembly_debug_YYYY-MM-DD.csv`
+- `narrative_validation_reconciliation_debug_YYYY-MM-DD.csv`
+
+The reconciliation file shows each assembled candidate's final lane: `Validated Top Story`, `Other Notable Development`, `Emerging Signal`, `Near-Miss Narrative`, or `Rejected After Validation`. Strong assembled candidates must either appear in the report or show a concrete validation blocker.
+
 ## Long Mode
 ```
 ----------------------------------------------------

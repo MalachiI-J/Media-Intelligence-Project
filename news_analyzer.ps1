@@ -2046,12 +2046,13 @@ function Test-IsValidNarrativeRecord {
   )
 
   if ($null -eq $Record) { return $false }
+  $assemblyValidated = Test-IsAssemblyValidatedRecord -Record $Record
   if ($Record.PSObject.Properties["exclude_from_narrative"] -and [bool]$Record.exclude_from_narrative) { return $false }
   if ($Record.PSObject.Properties["cluster_reject_reason"] -and -not [string]::IsNullOrWhiteSpace([string]$Record.cluster_reject_reason)) { return $false }
-  if ($Record.PSObject.Properties["article_category"] -and [string]$Record.article_category -match "(?i)^Low-confidence miscellaneous article$") { return $false }
+  if (-not $assemblyValidated -and $Record.PSObject.Properties["article_category"] -and [string]$Record.article_category -match "(?i)^Low-confidence miscellaneous article$") { return $false }
   if ($Record.PSObject.Properties["article_category_confidence"]) {
     try {
-      if ([double]$Record.article_category_confidence -lt 70) { return $false }
+      if (-not $assemblyValidated -and [double]$Record.article_category_confidence -lt 70) { return $false }
     }
     catch {}
   }
@@ -2869,6 +2870,7 @@ if ($pythonPreAiAnalysis -and $pythonPreAiAnalysis.PSObject.Properties["records"
           @{ Name = "matched_topics"; Value = if ($preRecord.PSObject.Properties["matched_topics"]) { @($preRecord.matched_topics) } else { @() } },
           @{ Name = "matched_frames"; Value = if ($preRecord.PSObject.Properties["matched_frames"]) { @($preRecord.matched_frames) } else { @() } },
           @{ Name = "semantic_similarity"; Value = if ($preRecord.PSObject.Properties["semantic_similarity"]) { [double]$preRecord.semantic_similarity } else { 0.0 } },
+          @{ Name = "cluster_validation_signal_count"; Value = if ($preRecord.PSObject.Properties["cluster_validation_signal_count"]) { [int]$preRecord.cluster_validation_signal_count } else { 0 } },
           @{ Name = "cluster_reject_reason"; Value = if ($preRecord.PSObject.Properties["cluster_reject_reason"]) { [string]$preRecord.cluster_reject_reason } else { "" } },
           @{ Name = "exclude_from_narrative"; Value = if ($preRecord.PSObject.Properties["exclude_from_narrative"]) { [bool]$preRecord.exclude_from_narrative } else { $false } },
           @{ Name = "python_relevance_score"; Value = if ($preRecord.PSObject.Properties["relevance_score"]) { [double]$preRecord.relevance_score } else { $record.intelligence_relevance_score } },
@@ -2877,7 +2879,14 @@ if ($pythonPreAiAnalysis -and $pythonPreAiAnalysis.PSObject.Properties["records"
           @{ Name = "frame_confidence"; Value = if ($preRecord.PSObject.Properties["frame_confidence"]) { [double]$preRecord.frame_confidence } else { [double]$record.frame_confidence } },
           @{ Name = "frame_evidence_terms"; Value = if ($preRecord.PSObject.Properties["frame_evidence_terms"]) { @($preRecord.frame_evidence_terms) } else { @($record.frame_evidence_terms) } },
           @{ Name = "source_group"; Value = if ($preRecord.PSObject.Properties["source_group"]) { [string]$preRecord.source_group } else { $record.source_group } },
-          @{ Name = "used_in_framing_analysis"; Value = if ($preRecord.PSObject.Properties["used_in_framing_analysis"]) { [bool]$preRecord.used_in_framing_analysis } else { [bool]$record.used_in_framing_analysis } }
+          @{ Name = "used_in_framing_analysis"; Value = if ($preRecord.PSObject.Properties["used_in_framing_analysis"]) { [bool]$preRecord.used_in_framing_analysis } else { [bool]$record.used_in_framing_analysis } },
+          @{ Name = "assembly_pool_eligible"; Value = if ($preRecord.PSObject.Properties["assembly_pool_eligible"]) { [bool]$preRecord.assembly_pool_eligible } else { $false } },
+          @{ Name = "assembly_pool_reason"; Value = if ($preRecord.PSObject.Properties["assembly_pool_reason"]) { [string]$preRecord.assembly_pool_reason } else { "" } },
+          @{ Name = "assembly_rejection_reason"; Value = if ($preRecord.PSObject.Properties["assembly_rejection_reason"]) { [string]$preRecord.assembly_rejection_reason } else { "" } },
+          @{ Name = "candidate_id"; Value = if ($preRecord.PSObject.Properties["candidate_id"]) { [string]$preRecord.candidate_id } else { "" } },
+          @{ Name = "canonical_story_name"; Value = if ($preRecord.PSObject.Properties["canonical_story_name"]) { [string]$preRecord.canonical_story_name } else { "" } },
+          @{ Name = "promotion_status"; Value = if ($preRecord.PSObject.Properties["promotion_status"]) { [string]$preRecord.promotion_status } else { "" } },
+          @{ Name = "evidence_strength"; Value = if ($preRecord.PSObject.Properties["evidence_strength"]) { [string]$preRecord.evidence_strength } else { "" } }
         )) {
         $record | Add-Member -NotePropertyName $pair.Name -NotePropertyValue $pair.Value -Force
       }
@@ -2892,9 +2901,17 @@ if ($pythonPreAiAnalysis -and $pythonPreAiAnalysis.PSObject.Properties["records"
       $record | Add-Member -NotePropertyName "matched_topics" -NotePropertyValue @() -Force
       $record | Add-Member -NotePropertyName "matched_frames" -NotePropertyValue @() -Force
       $record | Add-Member -NotePropertyName "semantic_similarity" -NotePropertyValue 0.0 -Force
+      $record | Add-Member -NotePropertyName "cluster_validation_signal_count" -NotePropertyValue 0 -Force
       $record | Add-Member -NotePropertyName "cluster_reject_reason" -NotePropertyValue "" -Force
       $record | Add-Member -NotePropertyName "exclude_from_narrative" -NotePropertyValue $false -Force
       $record | Add-Member -NotePropertyName "python_relevance_score" -NotePropertyValue $record.intelligence_relevance_score -Force
+      $record | Add-Member -NotePropertyName "assembly_pool_eligible" -NotePropertyValue $false -Force
+      $record | Add-Member -NotePropertyName "assembly_pool_reason" -NotePropertyValue "" -Force
+      $record | Add-Member -NotePropertyName "assembly_rejection_reason" -NotePropertyValue "" -Force
+      $record | Add-Member -NotePropertyName "candidate_id" -NotePropertyValue "" -Force
+      $record | Add-Member -NotePropertyName "canonical_story_name" -NotePropertyValue "" -Force
+      $record | Add-Member -NotePropertyName "promotion_status" -NotePropertyValue "" -Force
+      $record | Add-Member -NotePropertyName "evidence_strength" -NotePropertyValue "" -Force
     }
   }
 }
@@ -2909,22 +2926,52 @@ else {
     $record | Add-Member -NotePropertyName "matched_topics" -NotePropertyValue @() -Force
     $record | Add-Member -NotePropertyName "matched_frames" -NotePropertyValue @() -Force
     $record | Add-Member -NotePropertyName "semantic_similarity" -NotePropertyValue 0.0 -Force
+    $record | Add-Member -NotePropertyName "cluster_validation_signal_count" -NotePropertyValue 0 -Force
     $record | Add-Member -NotePropertyName "cluster_reject_reason" -NotePropertyValue "" -Force
     $record | Add-Member -NotePropertyName "exclude_from_narrative" -NotePropertyValue $false -Force
     $record | Add-Member -NotePropertyName "python_relevance_score" -NotePropertyValue $record.intelligence_relevance_score -Force
+    $record | Add-Member -NotePropertyName "assembly_pool_eligible" -NotePropertyValue $false -Force
+    $record | Add-Member -NotePropertyName "assembly_pool_reason" -NotePropertyValue "" -Force
+    $record | Add-Member -NotePropertyName "assembly_rejection_reason" -NotePropertyValue "" -Force
+    $record | Add-Member -NotePropertyName "candidate_id" -NotePropertyValue "" -Force
+    $record | Add-Member -NotePropertyName "canonical_story_name" -NotePropertyValue "" -Force
+    $record | Add-Member -NotePropertyName "promotion_status" -NotePropertyValue "" -Force
+    $record | Add-Member -NotePropertyName "evidence_strength" -NotePropertyValue "" -Force
   }
+}
+
+function Test-IsAssemblyValidatedRecord {
+  param([object] $Record)
+
+  if ($null -eq $Record) {
+    return $false
+  }
+
+  $assemblyEligible = $Record.PSObject.Properties["assembly_pool_eligible"] -and [bool]$Record.assembly_pool_eligible
+  $clustered = $Record.PSObject.Properties["python_cluster_id"] -and -not [string]::IsNullOrWhiteSpace([string]$Record.python_cluster_id)
+  $notExcluded = -not ($Record.PSObject.Properties["exclude_from_narrative"] -and [bool]$Record.exclude_from_narrative)
+  $notRejected = -not ($Record.PSObject.Properties["promotion_status"] -and [string]$Record.promotion_status -match "(?i)^Rejected")
+  $notAssemblyRejected = -not ($Record.PSObject.Properties["assembly_rejection_reason"] -and -not [string]::IsNullOrWhiteSpace([string]$Record.assembly_rejection_reason))
+  $signalCount = if ($Record.PSObject.Properties["cluster_validation_signal_count"]) {
+    try { [int]$Record.cluster_validation_signal_count } catch { 0 }
+  }
+  else {
+    0
+  }
+
+  return ($assemblyEligible -and $clustered -and $notExcluded -and $notRejected -and $notAssemblyRejected -and $signalCount -ge 2)
 }
 
 $intelligenceRecords = @(
   $allRecords | Where-Object {
+    $assemblyValidated = Test-IsAssemblyValidatedRecord -Record $_
     $_.python_used_for_analysis -and
     (-not $pythonFilterAvailable -or $_.python_cluster_id) -and
     -not $_.exclude_from_narrative -and
     $_.analysis_weight -ge 0.30 -and
     $_.intelligence_relevance_score -ge 6 -and
     $_.hard_news_score -ge 2 -and
-    -not $_.low_confidence_misc -and
-    $_.article_category_confidence -ge 70 -and
+    ($assemblyValidated -or (-not $_.low_confidence_misc -and $_.article_category_confidence -ge 70)) -and
     ($_.news_quality_noise_score -lt 8 -or $_.news_quality_signal_score -ge 15) -and
     $_.content_type -notin @("Entertainment", "Sports", "Culture", "Lifestyle", "Wellness", "LocalIncident") -and
     -not (Test-BoilerplateText -Text $_.text)
@@ -2933,7 +2980,14 @@ $intelligenceRecords = @(
 if ($intelligenceRecords.Count -eq 0) {
   $intelligenceRecords = @(
     $allRecords |
-      Where-Object { $_.python_used_for_analysis -and (-not $pythonFilterAvailable -or $_.python_cluster_id) -and -not $_.exclude_from_narrative -and -not $_.low_confidence_misc -and $_.article_category_confidence -ge 70 -and -not (Test-BoilerplateText -Text $_.text) } |
+      Where-Object {
+        $assemblyValidated = Test-IsAssemblyValidatedRecord -Record $_
+        $_.python_used_for_analysis -and
+        (-not $pythonFilterAvailable -or $_.python_cluster_id) -and
+        -not $_.exclude_from_narrative -and
+        ($assemblyValidated -or (-not $_.low_confidence_misc -and $_.article_category_confidence -ge 70)) -and
+        -not (Test-BoilerplateText -Text $_.text)
+      } |
       Sort-Object `
         @{ Expression = "intelligence_relevance_score"; Descending = $true },
         @{ Expression = "hard_news_score"; Descending = $true },
@@ -3926,9 +3980,14 @@ $aiReadySourceRecords = @(
   $intelligenceRecords |
     Where-Object { -not ($_.PSObject.Properties["exclude_from_narrative"] -and [bool]$_.exclude_from_narrative) } |
     Where-Object { -not ($_.PSObject.Properties["cluster_reject_reason"] -and -not [string]::IsNullOrWhiteSpace([string]$_.cluster_reject_reason)) } |
-    Where-Object { -not ($_.PSObject.Properties["article_category"] -and [string]$_.article_category -match "(?i)^Low-confidence miscellaneous article$") } |
     Where-Object {
-      if (-not $_.PSObject.Properties["article_category_confidence"]) { $true }
+      $assemblyValidated = Test-IsAssemblyValidatedRecord -Record $_
+      $assemblyValidated -or -not ($_.PSObject.Properties["article_category"] -and [string]$_.article_category -match "(?i)^Low-confidence miscellaneous article$")
+    } |
+    Where-Object {
+      $assemblyValidated = Test-IsAssemblyValidatedRecord -Record $_
+      if ($assemblyValidated) { $true }
+      elseif (-not $_.PSObject.Properties["article_category_confidence"]) { $true }
       else {
         try { [double]$_.article_category_confidence -ge 70 } catch { $true }
       }
@@ -3970,6 +4029,7 @@ $aiReadyRecords = @(
       matched_topics = @($record.matched_topics)
       matched_frames = @($record.matched_frames)
       semantic_similarity = $record.semantic_similarity
+      cluster_validation_signal_count = $record.cluster_validation_signal_count
       cluster_reject_reason = $record.cluster_reject_reason
       exclude_from_narrative = $record.exclude_from_narrative
       python_relevance_score = $record.python_relevance_score
@@ -3979,6 +4039,13 @@ $aiReadyRecords = @(
       frame_evidence_terms = @($record.frame_evidence_terms)
       source_group = $record.source_group
       used_in_framing_analysis = $record.used_in_framing_analysis
+      assembly_pool_eligible = $record.assembly_pool_eligible
+      assembly_pool_reason = $record.assembly_pool_reason
+      assembly_rejection_reason = $record.assembly_rejection_reason
+      candidate_id = $record.candidate_id
+      canonical_story_name = $record.canonical_story_name
+      promotion_status = $record.promotion_status
+      evidence_strength = $record.evidence_strength
       used_in_narrative = (-not [bool]$record.exclude_from_narrative)
       included_in_appendix = (-not [bool]$record.exclude_from_narrative -and -not $record.cluster_reject_reason)
       topic = $record.topic
@@ -4092,10 +4159,10 @@ if ($null -ne $pythonPreAiAnalysis) {
 
 $preprocessingPipeline = [pscustomobject][ordered]@{
   mode = "structured_json_preprocessing"
-  ai_input_priority = "Use python_pre_ai_analysis.semantic_narrative_clusters when available as the semantic clustering signal. Use narrative_superclusters.source_group_framing, shared_facts, framing_intensity, and narrative_ownership for cross-source framing analysis. Use historical_source_behavior when available to distinguish normal outlet emphasis from unusual daily shifts. Use narrative_superclusters.exact_coverage_counts and exact_coverage_density_counts for source density. Use narrative_diversity when deciding how many top narrative lanes to keep visible. Use topic_intelligence for the Topic Intelligence section. Do not estimate source density from prose. Then use narrative_superclusters, coverage_density, source_coverage, entity_intelligence, narrative_momentum, and ai_ready_records before raw article text."
+  ai_input_priority = "Use python_pre_ai_analysis.narrative_assembly and semantic_narrative_clusters when available as the semantic clustering signal. The narrative assembly engine rejects hard junk first, groups entity/geography/frame-compatible records into candidate narratives, and only then rejects or demotes weak signals. Use narrative_superclusters.source_group_framing, shared_facts, framing_intensity, and narrative_ownership for cross-source framing analysis. Use historical_source_behavior when available to distinguish normal outlet emphasis from unusual daily shifts. Use narrative_superclusters.exact_coverage_counts and exact_coverage_density_counts for source density. Use narrative_diversity when deciding how many top narrative lanes to keep visible. Use topic_intelligence for the Topic Intelligence section. Do not estimate source density from prose. Then use narrative_superclusters, coverage_density, source_coverage, entity_intelligence, narrative_momentum, and ai_ready_records before raw article text."
   stages = @(
     [pscustomobject][ordered]@{ step = 1; name = "load_combined_articles"; result = "$($allRecords.Count) records loaded from combined CSV." },
-    [pscustomobject][ordered]@{ step = 2; name = "filter_and_downweight"; result = "$($intelligenceRecords.Count) records retained for intelligence analysis after article-category confidence validation; $($downweightedRecords.Count) lower-signal or low-confidence records separated." },
+    [pscustomobject][ordered]@{ step = 2; name = "narrative_assembly_pool"; result = "$($intelligenceRecords.Count) records retained after hard-junk rejection, entity/geography/frame assembly, narrative validation, and final demotion/rejection; $($downweightedRecords.Count) lower-signal records separated." },
     $(if ($pythonPreAiAvailable) { [pscustomobject][ordered]@{ step = 3; name = "python_semantic_preprocessing"; result = "Python spaCy/entity and semantic clustering layer retained $pythonPreAiRecordCount records and produced $pythonPreAiClusterCount semantic clusters using $pythonPreAiBackend." } }),
     [pscustomobject][ordered]@{ step = 4; name = "entity_and_topic_extraction"; result = "Extracted entities, regions, narrative-topic intelligence, primary taxonomy topics, secondary topics, and outlet-normalized source names." },
     [pscustomobject][ordered]@{ step = 5; name = "narrative_clustering"; result = "$(@($clusters).Count) story clusters and $(@($superclusters).Count) narrative superclusters created. Minimum narrative diversity target: $minimumNarrativeCount." },
@@ -4103,6 +4170,7 @@ $preprocessingPipeline = [pscustomobject][ordered]@{
     [pscustomobject][ordered]@{ step = 7; name = "momentum_context"; result = if ($NoHistoricalTrends -or $historicalRecords.Count -eq 0) { "Generated current-cycle narrative momentum with Rising, Stable, and Declining buckets." } else { "Generated historical narrative momentum using archive comparison." } },
     [pscustomobject][ordered]@{ step = 8; name = "ai_ready_json"; result = "Built compact structured JSON for local AI synthesis." }
   )
+  narrative_assembly_rule = "Do not reject an article solely because its category confidence is below 70 before narrative assembly. Hard junk and boilerplate are rejected first; entity, geography, event, frame, source, and semantic signals decide whether the article enters a candidate narrative. Final rejection or demotion happens only after assembly validation."
 }
 
 $regionCounts = @{}
@@ -4133,7 +4201,7 @@ $structuredContext = [pscustomobject][ordered]@{
     }
     prioritization_rule = "Use intelligence_relevance_score as the hard pre-AI relevance gate. Prioritize cross-source overlap, recurring entities, geopolitical conflict, military/security developments, diplomacy, energy markets, trade, national security, government/elections, legal/institutional conflict, health outbreaks, narrative density, and strategic consequence. Deprioritize celebrity, sports, entertainment, art auctions, lifestyle, viral, opinion-only, isolated local incidents, and weakly connected stories."
     relevance_gate_rule = "Only elevate records from ai_ready_records and narrative_superclusters. Treat excluded_or_downweighted examples as discarded context, not briefing evidence. If appendix records exist, they are traceability records only and should not override the relevance-filtered intelligence set."
-    category_confidence_rule = "Use article_category_confidence and article_category_validated as category validation signals. Do not assign military escalation, energy market volatility, election/political transition, consumer spending/retail economy, judicial conflict, epidemic warning, or other narrative categories unless keyword/entity validation supports the category. Low-confidence miscellaneous articles are excluded from narrative generation."
+    category_confidence_rule = "Use article_category_confidence and article_category_validated as category validation signals. Do not assign military escalation, energy market volatility, election/political transition, consumer spending/retail economy, judicial conflict, epidemic warning, or other narrative categories unless keyword/entity validation supports the category. Low-confidence miscellaneous articles are excluded unless the Narrative Assembly Engine validated them through shared entity/geography/frame evidence."
     grounding_rule = "Only use facts present in this JSON and the appended compact source records. Do not add outside context or speculate."
     semantic_preprocessing_rule = "When python_pre_ai_analysis is available, use its spaCy entities, semantic_narrative_clusters, duplicate_groups, and topic/entity intelligence as pre-AI signals. Treat it as supporting structure, while exact coverage counts and record metadata remain authoritative."
     historical_source_behavior_rule = "When historical_source_behavior is available, use it to compare today's source frame distribution against the recent behavior baseline. Explain whether framing is normal, moderately shifted, or sharply unusual without making claims about motive or ideology."
@@ -4149,6 +4217,23 @@ $structuredContext = [pscustomobject][ordered]@{
     appendix_rule = "The workflow appends # 9. Appendix after the AI brief. Do not generate duplicate appendix content."
   }
   python_pre_ai_analysis = if ($pythonPreAiAvailable) { $pythonPreAiAnalysis } else { [pscustomobject][ordered]@{ available = $false; note = "Python pre-AI semantic preprocessing was not provided for this run." } }
+  narrative_assembly = if ($pythonPreAiAvailable -and $pythonPreAiAnalysis.PSObject.Properties["narrative_assembly"]) {
+    $pythonPreAiAnalysis.narrative_assembly
+  }
+  else {
+    [pscustomobject][ordered]@{
+      available = $false
+      note = "Narrative Assembly Engine v2 was not available for this run."
+      assembly_pool_count = 0
+      candidate_narrative_count = 0
+      rescued_article_count = 0
+      rejected_after_assembly_count = 0
+      assembly_pool = @()
+      candidate_narratives = @()
+      rescued_articles = @()
+      rejected_after_assembly = @()
+    }
+  }
   source_file = (Split-Path -Path $InputPath -Leaf)
   record_counts = [pscustomobject][ordered]@{
     total_records = $allRecords.Count

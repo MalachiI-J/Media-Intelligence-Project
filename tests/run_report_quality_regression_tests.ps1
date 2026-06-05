@@ -632,4 +632,112 @@ Assert-True -Condition ([int](Get-ObjectValue -Object $evidenceSummary -Name "re
 Assert-True -Condition ([int](Get-ObjectValue -Object $evidenceSummary -Name "used_evidence_count") -eq 5) -Message "Evidence utilization numerator does not include near-miss narratives."
 Assert-True -Condition ([double](Get-ObjectValue -Object $evidenceSummary -Name "utilization_rate") -ge 70) -Message "Evidence utilization rate did not count useful secondary lanes."
 
+$assemblyRecord1 = [pscustomobject][ordered]@{
+  title = "Ukraine diplomacy track draws sanctions talks"
+  source = "Reuters"
+  source_group = "wire_institutional"
+  source_role = "primary_grounding"
+  access_status = "full_text"
+  content_weight = 1.0
+  article_text = "Ukraine, Russia, NATO, sanctions, and diplomatic talks shaped the latest negotiations."
+  description = "Officials discussed Ukraine diplomacy and sanctions pressure on Russia."
+  category = "Diplomacy / Sanctions"
+  article_category = "Diplomacy / Sanctions"
+  primary_frame = "Diplomatic"
+  frames = @("Diplomatic", "Security")
+  countries = @("Ukraine", "Russia")
+  organizations = @("NATO")
+  entities = @("Ukraine", "Russia", "NATO")
+  relevance_score = 45
+  category_confidence = 88
+  exclude_from_narrative = $false
+}
+$assemblyRecord2 = [pscustomobject][ordered]@{
+  title = "NATO allies weigh Ukraine security guarantees"
+  source = "AP News"
+  source_group = "wire_institutional"
+  source_role = "primary_grounding"
+  access_status = "full_text"
+  content_weight = 1.0
+  article_text = "NATO allies discussed Ukraine security guarantees while Russia remained central to diplomatic pressure."
+  description = "NATO and Ukraine officials assessed security guarantees and talks with Russia."
+  category = "Diplomacy / Sanctions"
+  article_category = "Diplomacy / Sanctions"
+  primary_frame = "Diplomatic"
+  frames = @("Diplomatic", "Security")
+  countries = @("Ukraine", "Russia")
+  organizations = @("NATO")
+  entities = @("Ukraine", "Russia", "NATO")
+  relevance_score = 43
+  category_confidence = 86
+  exclude_from_narrative = $false
+}
+$assemblyRecord3 = [pscustomobject][ordered]@{
+  title = "European officials keep Ukraine sanctions pressure on Russia"
+  source = "BBC News"
+  source_group = "international_governance"
+  source_role = "supporting_source"
+  access_status = "full_text"
+  content_weight = 0.85
+  article_text = "European officials said Ukraine sanctions pressure on Russia remains tied to diplomatic talks."
+  description = "European officials linked Ukraine diplomacy to continued sanctions pressure on Russia."
+  category = "Diplomacy / Sanctions"
+  article_category = "Diplomacy / Sanctions"
+  primary_frame = "Diplomatic"
+  frames = @("Diplomatic", "Political")
+  countries = @("Ukraine", "Russia")
+  organizations = @("EU")
+  entities = @("Ukraine", "Russia", "EU")
+  relevance_score = 41
+  category_confidence = 84
+  exclude_from_narrative = $false
+}
+$assemblyCandidate = [pscustomobject][ordered]@{
+  candidate_id = "candidate-ukraine-diplomacy"
+  narrative = "Ukraine Diplomacy and Sanctions Pressure"
+  canonical_story_name = "Ukraine Diplomacy and Sanctions Pressure"
+  display_title = "Ukraine Diplomacy and Sanctions Pressure"
+  promotion_status = "Top Story Candidate"
+  evidence_strength = "Strong"
+  article_count = 3
+  source_count = 3
+  source_group_count = 2
+  contamination_rate = 0
+  confidence = "High"
+  importance = "High"
+  dominant_category = "Diplomacy / Sanctions"
+  dominant_frame = "Diplomatic"
+  shared_entities = @("Ukraine", "Russia", "NATO")
+  shared_countries = @("Ukraine", "Russia")
+  article_titles = @(
+    "Ukraine diplomacy track draws sanctions talks",
+    "NATO allies weigh Ukraine security guarantees",
+    "European officials keep Ukraine sanctions pressure on Russia"
+  )
+  supporting_articles = @(
+    [pscustomobject][ordered]@{ headline = "Ukraine diplomacy track draws sanctions talks"; title = "Ukraine diplomacy track draws sanctions talks"; source = "Reuters" },
+    [pscustomobject][ordered]@{ headline = "NATO allies weigh Ukraine security guarantees"; title = "NATO allies weigh Ukraine security guarantees"; source = "AP News" },
+    [pscustomobject][ordered]@{ headline = "European officials keep Ukraine sanctions pressure on Russia"; title = "European officials keep Ukraine sanctions pressure on Russia"; source = "BBC News" }
+  )
+}
+$assemblyValidationAnalysis = [pscustomobject][ordered]@{
+  ai_ready_records = @($assemblyRecord1, $assemblyRecord2, $assemblyRecord3)
+  top_story_narratives = @()
+  narrative_superclusters = @()
+  validated_stories = @()
+  other_notable_developments = @()
+  narrative_assembly = [pscustomobject][ordered]@{
+    candidate_narratives = @($assemblyCandidate)
+  }
+}
+$assemblyReconciliationRows = @(Invoke-NarrativeValidationReconciliation -AnalysisJson $assemblyValidationAnalysis)
+Assert-True -Condition ($assemblyReconciliationRows.Count -eq 1) -Message "Narrative validation reconciliation did not produce a row for the strong assembly candidate."
+Assert-Matches -Text ([string](Get-ObjectValue -Object $assemblyReconciliationRows[0] -Name "final_validation_lane")) -Pattern "Validated Top Story" -Message "Strong assembly candidate was not promoted to a validated top story lane."
+Assert-True -Condition ([bool](Get-ObjectValue -Object $assemblyReconciliationRows[0] -Name "appears_in_report")) -Message "Validated top story reconciliation row was not marked visible in report."
+Assert-True -Condition (@((Get-ObjectValue -Object $assemblyValidationAnalysis -Name "top_story_narratives") | Where-Object { $null -ne $_ }).Count -ge 1) -Message "Validated top story was not materialized into top_story_narratives."
+Assert-True -Condition (@((Get-ObjectValue -Object $assemblyValidationAnalysis -Name "validated_stories") | Where-Object { $null -ne $_ }).Count -ge 1) -Message "Validated top story was not materialized into validated_stories."
+$materializedAssemblyStory = @((Get-ObjectValue -Object $assemblyValidationAnalysis -Name "top_story_narratives") | Where-Object { $null -ne $_ } | Select-Object -First 1)[0]
+Assert-True -Condition ([int](Get-ObjectValue -Object $materializedAssemblyStory -Name "validated_records_count") -ge 3) -Message "Materialized assembly story lost validated article evidence."
+Assert-True -Condition (-not [string](Get-ObjectValue -Object $assemblyReconciliationRows[0] -Name "validation_reject_reason")) -Message "Validated strong candidate retained a rejection reason."
+
 Write-Host "PowerShell report quality regressions passed."
