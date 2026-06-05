@@ -42,6 +42,15 @@ DEBUG_COLUMNS = (
     "assembly_rejection_reason",
     "candidate_id",
     "canonical_story_name",
+    "identity_category",
+    "identity_confidence",
+    "identity_warning_flags",
+    "identity_reject_reason",
+    "identity_rescued_article",
+    "identity_rescue_reason",
+    "title_supported_terms_count",
+    "title_unsupported_terms_count",
+    "title_validation_passed",
     "promotion_status",
     "evidence_strength",
     "source_mix_status",
@@ -96,6 +105,15 @@ def write_quality_debug_csv(path: str | Path, records: list[Any]) -> None:
                     "assembly_rejection_reason": getattr(record, "assembly_rejection_reason", ""),
                     "candidate_id": getattr(record, "candidate_id", ""),
                     "canonical_story_name": getattr(record, "canonical_story_name", ""),
+                    "identity_category": getattr(record, "identity_category", ""),
+                    "identity_confidence": getattr(record, "identity_confidence", ""),
+                    "identity_warning_flags": "; ".join(getattr(record, "identity_warning_flags", [])),
+                    "identity_reject_reason": getattr(record, "identity_reject_reason", ""),
+                    "identity_rescued_article": bool(getattr(record, "identity_rescued_article", False)),
+                    "identity_rescue_reason": getattr(record, "identity_rescue_reason", ""),
+                    "title_supported_terms_count": getattr(record, "title_supported_terms_count", 0),
+                    "title_unsupported_terms_count": getattr(record, "title_unsupported_terms_count", 0),
+                    "title_validation_passed": bool(getattr(record, "title_validation_passed", False)),
                     "promotion_status": getattr(record, "promotion_status", ""),
                     "evidence_strength": getattr(record, "evidence_strength", ""),
                     "source_mix_status": getattr(record, "source_mix_status", ""),
@@ -134,10 +152,15 @@ def write_candidate_narratives_debug_csv(path: str | Path, candidates: list[dict
     target = Path(path)
     columns = (
         "Candidate",
+        "Old Title",
+        "Identity Category",
+        "Identity Confidence",
         "Articles",
         "Sources",
         "Shared Entities",
         "Shared Countries",
+        "Dominant Signals",
+        "Title Validation",
         "Evidence Strength",
         "Promotion",
     )
@@ -148,12 +171,110 @@ def write_candidate_narratives_debug_csv(path: str | Path, candidates: list[dict
             writer.writerow(
                 {
                     "Candidate": candidate.get("display_title", ""),
+                    "Old Title": candidate.get("old_title", ""),
+                    "Identity Category": candidate.get("identity_category", ""),
+                    "Identity Confidence": candidate.get("identity_confidence", ""),
                     "Articles": candidate.get("article_count", 0),
                     "Sources": ", ".join(candidate.get("sources", [])),
                     "Shared Entities": "; ".join(item.get("text", "") for item in candidate.get("shared_entities", []) if item.get("text")),
                     "Shared Countries": "; ".join(item.get("text", "") for item in candidate.get("shared_countries", []) if item.get("text")),
+                    "Dominant Signals": "; ".join(candidate.get("dominant_event_types", [])),
+                    "Title Validation": "passed" if candidate.get("title_validation_passed") else "failed",
                     "Evidence Strength": candidate.get("evidence_strength", ""),
                     "Promotion": candidate.get("promotion_status", ""),
+                }
+            )
+
+
+def write_narrative_identity_debug_csv(path: str | Path, candidates: list[dict[str, Any]]) -> None:
+    target = Path(path)
+    columns = (
+        "candidate_id",
+        "old_title",
+        "new_title",
+        "identity_category",
+        "identity_confidence",
+        "dominant_entities",
+        "dominant_countries",
+        "dominant_organizations",
+        "dominant_event_types",
+        "dominant_frames",
+        "supported_title_terms",
+        "unsupported_title_terms",
+        "title_validation_passed",
+        "identity_warning_flags",
+    )
+    with target.open("w", encoding="utf-8-sig", newline="") as handle:
+        writer = csv.DictWriter(handle, fieldnames=columns)
+        writer.writeheader()
+        for candidate in candidates:
+            frame_values = []
+            for frame in candidate.get("dominant_frames", []):
+                if isinstance(frame, dict):
+                    frame_values.append(str(frame.get("frame", "")))
+                elif frame:
+                    frame_values.append(str(frame))
+            writer.writerow(
+                {
+                    "candidate_id": candidate.get("candidate_id", ""),
+                    "old_title": candidate.get("old_title", ""),
+                    "new_title": candidate.get("display_title", "") or candidate.get("canonical_story_name", ""),
+                    "identity_category": candidate.get("identity_category", ""),
+                    "identity_confidence": candidate.get("identity_confidence", ""),
+                    "dominant_entities": "; ".join(candidate.get("dominant_entities", [])),
+                    "dominant_countries": "; ".join(candidate.get("dominant_countries", [])),
+                    "dominant_organizations": "; ".join(candidate.get("dominant_organizations", [])),
+                    "dominant_event_types": "; ".join(candidate.get("dominant_event_types", [])),
+                    "dominant_frames": "; ".join(frame_values),
+                    "supported_title_terms": "; ".join(candidate.get("supported_title_terms", [])),
+                    "unsupported_title_terms": "; ".join(candidate.get("unsupported_title_terms", [])),
+                    "title_validation_passed": bool(candidate.get("title_validation_passed", False)),
+                    "identity_warning_flags": "; ".join(candidate.get("identity_warning_flags", [])),
+                }
+            )
+
+
+def write_category_regression_debug_csv(path: str | Path, rows: list[dict[str, Any]]) -> None:
+    target = Path(path)
+    columns = (
+        "article_title",
+        "article_final_category",
+        "candidate_identity_category",
+        "conflict_detected",
+        "action_taken",
+        "reason",
+    )
+    with target.open("w", encoding="utf-8-sig", newline="") as handle:
+        writer = csv.DictWriter(handle, fieldnames=columns)
+        writer.writeheader()
+        for row in rows:
+            writer.writerow({column: row.get(column, "") for column in columns})
+
+
+def write_identity_rescue_debug_csv(path: str | Path, rows: list[dict[str, Any]]) -> None:
+    target = Path(path)
+    columns = (
+        "article_title",
+        "original_status",
+        "rescued_into_candidate",
+        "shared_entities",
+        "shared_countries",
+        "shared_event_types",
+        "rescue_reason",
+    )
+    with target.open("w", encoding="utf-8-sig", newline="") as handle:
+        writer = csv.DictWriter(handle, fieldnames=columns)
+        writer.writeheader()
+        for row in rows:
+            writer.writerow(
+                {
+                    "article_title": row.get("article_title", ""),
+                    "original_status": row.get("original_status", ""),
+                    "rescued_into_candidate": row.get("rescued_into_candidate", ""),
+                    "shared_entities": "; ".join(row.get("shared_entities", [])),
+                    "shared_countries": "; ".join(row.get("shared_countries", [])),
+                    "shared_event_types": "; ".join(row.get("shared_event_types", [])),
+                    "rescue_reason": row.get("rescue_reason", ""),
                 }
             )
 

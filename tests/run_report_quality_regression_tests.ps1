@@ -183,6 +183,23 @@ $validAppendixRow = [pscustomobject][ordered]@{
   article_text = "Officials described sanctions relief, inspections, diplomatic channels, and Gulf regional security risk."
   url = "https://www.reuters.com/world/middle-east/iran-us-nuclear-talks"
 }
+$staleReasonAppendixRow = [pscustomobject][ordered]@{
+  title = "The US economy added 172,000 jobs last month, extending the labor market rebound"
+  source = "CNN"
+  outlet = "CNN"
+  access_status = "full_text"
+  source_role = "supporting_source"
+  article_category = "Consumer spending / retail economy"
+  article_category_confidence = 88
+  relevance_score = 31
+  used_for_analysis = "true"
+  used_in_narrative = "true"
+  included_in_appendix = "true"
+  inclusion_reason = "Consumer spending and retail outlook."
+  description = "The US labor market added jobs as payrolls, inflation, wages, and Federal Reserve rate expectations shaped the economic outlook."
+  article_text = "The US labor market added jobs as payrolls, inflation, wages, and Federal Reserve rate expectations shaped the economic outlook."
+  url = "https://www.cnn.com/2026/06/05/economy/us-jobs-may-final"
+}
 $bioAppendixRow = [pscustomobject][ordered]@{
   title = "Jennifer Jett is the Asia Digital Editor for NBC News"
   source = "NBC News"
@@ -200,12 +217,34 @@ $bioAppendixRow = [pscustomobject][ordered]@{
   url = "https://www.nbcnews.com/author/jennifer-jett-ncpn"
 }
 
-Add-CompactAppendix -Path $appendixPath -Rows @($validAppendixRow, $bioAppendixRow) -ExcerptChars 280 -MaxRecords 10
+Add-CompactAppendix -Path $appendixPath -Rows @($validAppendixRow, $staleReasonAppendixRow, $bioAppendixRow) -ExcerptChars 280 -MaxRecords 10
 $appendixMarkdown = Get-Content -LiteralPath $appendixPath -Raw
 Remove-Item -LiteralPath $appendixPath -Force -ErrorAction SilentlyContinue
 
 Assert-Matches -Text $appendixMarkdown -Pattern "Iran and U.S. negotiators resume nuclear talks" -Message "Valid appendix evidence was not included."
+Assert-Matches -Text $appendixMarkdown -Pattern "Economic pressure signal" -Message "Stale narrative-style appendix reason was not sanitized."
+Assert-NotMatches -Text $appendixMarkdown -Pattern "Why Included:\s*Consumer spending and retail outlook" -Message "Rejected narrative label survived as appendix inclusion reason."
 Assert-NotMatches -Text $appendixMarkdown -Pattern "Asia Digital Editor|newsletter signup|Navigation text" -Message "Author bio boilerplate survived appendix filtering."
+
+$rejectedStoryValidationAnalysis = [pscustomobject][ordered]@{
+  top_story_narratives = @()
+  rejected_stories = @(
+    [pscustomobject][ordered]@{ narrative = "Consumer spending and retail outlook" }
+  )
+  narrative_integrity = [pscustomobject][ordered]@{
+    story_rows = @()
+    boilerplate_remaining_count = 0
+  }
+}
+$appendixOnlyValidation = Test-FinalNarrativeIntegrity `
+  -AnalysisJson $rejectedStoryValidationAnalysis `
+  -FinalMarkdown "# 1. Executive Summary`nValidated summary text explains the retained report body without mentioning rejected narrative labels. It contains enough detail to pass the length guard and focuses on active evidence only.`n`n# 2. Top Story Today`nStory 1: Active validated story. The body contains enough evidence-focused text to pass the length guard without using rejected narrative labels or unsupported appendix metadata.`n`n# 9. Appendix`n`n## Jobs report`n`n- Why Included: Consumer spending and retail outlook."
+Assert-True -Condition ([bool]$appendixOnlyValidation.passed) -Message "Appendix metadata caused a false rejected-story validation failure."
+
+$bodyRejectedValidation = Test-FinalNarrativeIntegrity `
+  -AnalysisJson $rejectedStoryValidationAnalysis `
+  -FinalMarkdown "# 1. Executive Summary`nConsumer spending and retail outlook returned as an active story. The rest of this sentence pads the section so the failure comes from rejected-story validation rather than section length validation.`n`n# 2. Top Story Today`nStory 1: Active validated story. The body contains enough evidence-focused text to pass the length guard without relying on appendix metadata or short-section behavior.`n`n# 9. Appendix`n"
+Assert-True -Condition (-not [bool]$bodyRejectedValidation.passed) -Message "Rejected story in report body did not fail validation."
 
 $fedMisclassified = [pscustomobject][ordered]@{
   title = "Fed Beige Book shows consumers pulling back as inflation pressures remain"

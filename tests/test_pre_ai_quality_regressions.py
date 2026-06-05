@@ -179,6 +179,62 @@ def _write_narrative_assembly_fixture(path: Path) -> None:
         writer.writerows(rows)
 
 
+def _write_narrative_identity_fixture(path: Path) -> None:
+    rows: list[dict[str, str]] = []
+
+    def add(title: str, outlet: str, description: str, text: str, slug: str) -> None:
+        rows.append(
+            {
+                "title": title,
+                "outlet": outlet,
+                "source": outlet,
+                "canonical_outlet": outlet,
+                "description": description,
+                "article_text": text,
+                "url": f"https://example.com/{slug}",
+                "published_at": "2026-06-05T10:00:00Z",
+                "access_status": "full_text",
+                "source_role": "primary_grounding" if outlet in {"Reuters", "AP News"} else "supporting_source",
+                "content_weight": "1.0" if outlet in {"Reuters", "AP News"} else "0.85",
+            }
+        )
+
+    add(
+        "U.S. payrolls rose as Fed rate-hike expectations shifted",
+        "Reuters",
+        "Jobs, payrolls, unemployment, wages, inflation, and Federal Reserve rate expectations drove market reaction.",
+        "The labor market report described jobs, payrolls, unemployment, wages, inflation, the Fed, and rate hikes. "
+        "Markets assessed whether Federal Reserve officials would keep interest rates elevated.",
+        "reuters-payrolls-fed-rates",
+    )
+    add(
+        "CNBC: Market sell-off accelerates after jobs report raises Fed rate odds",
+        "CNBC",
+        "Stocks fell as traders weighed jobs, payrolls, unemployment, inflation, Fed policy, and consumer spending.",
+        "The article focused on markets, jobs, payrolls, unemployment, consumer spending, inflation, and Federal Reserve rate expectations.",
+        "cnbc-jobs-fed-market",
+    )
+    add(
+        "Arizona court weighs fake-elector appeal after grand jury dispute",
+        "AP News",
+        "Court filings, grand jurors, prosecutors, fake electors, charges, and an appeal shaped the legal dispute.",
+        "The Arizona legal case centered on a court appeal, grand jury proceedings, fake electors, prosecutors, charges, and a ruling.",
+        "ap-arizona-fake-electors",
+    )
+    add(
+        "CNN: Arizona fake-elector defendants return to court",
+        "CNN",
+        "The report described court hearings, fake electors, prosecutors, charges, and legal proceedings in Arizona.",
+        "Arizona fake elector defendants returned to court as prosecutors discussed charges, trial timing, an appeal, and a judge's ruling.",
+        "cnn-arizona-fake-electors",
+    )
+
+    with path.open("w", encoding="utf-8-sig", newline="") as handle:
+        writer = csv.DictWriter(handle, fieldnames=list(rows[0].keys()))
+        writer.writeheader()
+        writer.writerows(rows)
+
+
 class PreAiQualityRegressionTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls) -> None:
@@ -350,8 +406,68 @@ class PreAiQualityRegressionTests(unittest.TestCase):
             self.assertTrue((Path(temp_dir) / "cluster_assignment_debug_2026-06-04.csv").exists())
             self.assertTrue((Path(temp_dir) / "narrative_assembly_pool_debug_2026-06-04.csv").exists())
             self.assertTrue((Path(temp_dir) / "candidate_narratives_debug_2026-06-04.csv").exists())
+            self.assertTrue((Path(temp_dir) / "narrative_identity_debug_2026-06-04.csv").exists())
+            self.assertTrue((Path(temp_dir) / "category_regression_debug_2026-06-04.csv").exists())
+            self.assertTrue((Path(temp_dir) / "identity_rescue_debug_2026-06-04.csv").exists())
             self.assertTrue((Path(temp_dir) / "rescued_articles_debug_2026-06-04.csv").exists())
             self.assertTrue((Path(temp_dir) / "rejected_after_assembly_debug_2026-06-04.csv").exists())
+
+    def test_narrative_identity_renames_from_evidence_not_stale_categories(self) -> None:
+        with TemporaryDirectory() as temp_dir:
+            fixture = Path(temp_dir) / "identity_fixture.csv"
+            _write_narrative_identity_fixture(fixture)
+            args = Namespace(
+                input_csv=str(fixture),
+                output_json="",
+                debug_csv="",
+                max_quality_records=10,
+                min_score=6.0,
+                cluster_threshold=0.50,
+                allow_model_download=False,
+                model=DEFAULT_MODEL,
+                top_n=10,
+                max_records=0,
+            )
+            output, _ = build_output(args)
+
+        identities = output["narrative_identity"]["identities"]
+        titles = {identity["display_title"] for identity in identities}
+        joined_titles = " ".join(titles).lower()
+        self.assertNotIn("iran", joined_titles)
+        self.assertNotIn("colombia", joined_titles)
+        self.assertNotIn("public health", joined_titles)
+        self.assertTrue(any(identity["identity_category"] == "Consumer Economy / Monetary Policy" for identity in identities))
+        self.assertTrue(any(identity["identity_category"] == "Legal / Judicial Conflict" for identity in identities))
+        for identity in identities:
+            self.assertTrue(identity["title_validation_passed"], identity)
+
+    def test_ukraine_russia_identity_rescues_low_confidence_diplomacy_records(self) -> None:
+        with TemporaryDirectory() as temp_dir:
+            fixture = Path(temp_dir) / "assembly_fixture.csv"
+            _write_narrative_assembly_fixture(fixture)
+            args = Namespace(
+                input_csv=str(fixture),
+                output_json="",
+                debug_csv="",
+                max_quality_records=10,
+                min_score=6.0,
+                cluster_threshold=0.50,
+                allow_model_download=False,
+                model=DEFAULT_MODEL,
+                top_n=10,
+                max_records=0,
+            )
+            output, _ = build_output(args)
+
+        ukraine_candidates = [
+            identity
+            for identity in output["narrative_identity"]["identities"]
+            if "ukraine" in identity["display_title"].lower() and "russia" in identity["display_title"].lower()
+        ]
+        self.assertTrue(ukraine_candidates)
+        self.assertIn(ukraine_candidates[0]["identity_confidence"], {"High", "Moderate"})
+        rescues = output["narrative_identity"]["identity_rescues"]
+        self.assertTrue(any("Ukraine" in rescue["article_title"] for rescue in rescues))
 
 
 if __name__ == "__main__":

@@ -25,7 +25,10 @@ from .clustering import (
 from .dedupe import dedupe_records, normalize_title
 from .diagnostics import (
     write_candidate_narratives_debug_csv,
+    write_category_regression_debug_csv,
     write_cluster_assignment_debug_csv,
+    write_identity_rescue_debug_csv,
+    write_narrative_identity_debug_csv,
     write_narrative_assembly_pool_debug_csv,
     write_quality_debug_csv,
     write_rejected_after_assembly_debug_csv,
@@ -76,6 +79,15 @@ class SemanticRecord:
     assembly_rejection_reason: str = ""
     candidate_id: str = ""
     canonical_story_name: str = ""
+    identity_category: str = ""
+    identity_confidence: str = ""
+    identity_warning_flags: list[str] = field(default_factory=list)
+    identity_reject_reason: str = ""
+    identity_rescued_article: bool = False
+    identity_rescue_reason: str = ""
+    title_supported_terms_count: int = 0
+    title_unsupported_terms_count: int = 0
+    title_validation_passed: bool = True
     promotion_status: str = ""
     evidence_strength: str = ""
     source_mix_status: str = "not_evaluated"
@@ -382,11 +394,13 @@ def assign_cluster_metadata(records: list[SemanticRecord], clusters: list[Any]) 
             record = by_index.get(record_index)
             if record:
                 record.cluster_id = cluster_id
-                record.cluster_name = cluster.name
-                record.candidate_id = cluster_id
-                record.canonical_story_name = cluster.name
-                record.promotion_status = promotion_status
-                record.evidence_strength = evidence_strength
+                if not record.identity_category:
+                    record.cluster_name = cluster.name
+                    record.candidate_id = cluster_id
+                if not record.identity_category:
+                    record.canonical_story_name = cluster.name
+                    record.promotion_status = promotion_status
+                    record.evidence_strength = evidence_strength
                 if not record.cluster_confidence:
                     record.cluster_confidence = 100.0 if len(cluster.record_indices) == 1 else 75.0
 
@@ -434,6 +448,562 @@ def cluster_promotion_status(items: list[SemanticRecord], evidence_strength: str
     return "Rejected After Assembly"
 
 
+IDENTITY_BROAD_TERMS = {
+    "ap",
+    "ap news",
+    "associated press",
+    "bbc",
+    "bbc news",
+    "cnn",
+    "fox news",
+    "news",
+    "reuters",
+    "the guardian",
+    "nbc news",
+    "financial times",
+}
+
+IDENTITY_RULES: dict[str, tuple[str, ...]] = {
+    "Legal / Judicial Conflict": (
+        "court",
+        "judge",
+        "appeal",
+        "verdict",
+        "grand jury",
+        "grand jurors",
+        "fake elector",
+        "fake electors",
+        "indictment",
+        "attorney general",
+        "lawsuit",
+        "ruling",
+        "trial",
+        "prosecutor",
+        "charges",
+    ),
+    "Immigration / Civil Rights": (
+        "ice",
+        "migrant",
+        "asylum",
+        "border",
+        "deportation",
+        "deport",
+        "detainee",
+        "undocumented",
+        "refugee",
+        "immigration court",
+        "civil rights",
+    ),
+    "Military Escalation": (
+        "strike",
+        "missile",
+        "drone",
+        "attack",
+        "attacks",
+        "troops",
+        "war",
+        "killed",
+        "casualties",
+        "battlefield",
+        "military",
+        "ceasefire violation",
+        "hezbollah",
+        "houthi",
+        "airstrike",
+        "bombing",
+    ),
+    "Diplomatic Negotiation": (
+        "talks",
+        "negotiation",
+        "negotiations",
+        "ceasefire",
+        "mediator",
+        "envoy",
+        "treaty",
+        "deal",
+        "truce",
+        "peace",
+        "summit",
+        "sanctions relief",
+    ),
+    "Consumer Economy / Monetary Policy": (
+        "jobs",
+        "payrolls",
+        "unemployment",
+        "fed",
+        "federal reserve",
+        "inflation",
+        "rates",
+        "rate hikes",
+        "labor market",
+        "wages",
+        "consumer spending",
+        "retail",
+        "recession",
+    ),
+    "Energy / Oil Markets": (
+        "oil",
+        "gas",
+        "crude",
+        "opec",
+        "refinery",
+        "fuel",
+        "tanker",
+        "hormuz",
+        "energy prices",
+        "gas prices",
+        "supply shock",
+        "shipping",
+    ),
+    "Public Health": (
+        "outbreak",
+        "virus",
+        "disease",
+        "infection",
+        "cdc",
+        "who",
+        "vaccine",
+        "epidemic",
+        "quarantine",
+        "cases",
+        "deaths",
+        "pathogen",
+    ),
+    "Technology / AI Regulation": (
+        "ai",
+        "artificial intelligence",
+        "model",
+        "algorithm",
+        "regulation",
+        "tech company",
+        "chip",
+        "semiconductor",
+        "cybersecurity",
+        "data center",
+    ),
+    "Election / Political Transition": (
+        "election",
+        "runoff",
+        "vote",
+        "voters",
+        "presidency",
+        "presidential",
+        "campaign",
+        "parliament",
+        "prime minister",
+        "government",
+        "political transition",
+    ),
+}
+
+ARTICLE_CATEGORY_TO_IDENTITY = {
+    "Military escalation": "Military Escalation",
+    "Energy market volatility": "Energy / Oil Markets",
+    "Election / political transition": "Election / Political Transition",
+    "Consumer spending / retail economy": "Consumer Economy / Monetary Policy",
+    "Epidemic warning": "Public Health",
+    "Judicial/political conflict": "Legal / Judicial Conflict",
+    "Diplomacy/sanctions signal": "Diplomatic Negotiation",
+    "Immigration enforcement pressure": "Immigration / Civil Rights",
+}
+
+GENERAL_TITLE_TERMS = {
+    "pressure",
+    "conflict",
+    "crisis",
+    "risk",
+    "risks",
+    "development",
+    "developments",
+    "transition",
+    "outlook",
+    "volatility",
+    "enforcement",
+    "regional",
+    "policy",
+    "markets",
+    "market",
+    "economy",
+    "economic",
+    "legal",
+    "judicial",
+    "diplomacy",
+    "diplomatic",
+    "negotiation",
+    "negotiations",
+    "military",
+    "escalation",
+    "public",
+    "health",
+}
+
+TITLE_TERMS_BY_CATEGORY = {
+    "Consumer Economy / Monetary Policy": {"labor", "market", "jobs", "payroll", "payrolls", "rate", "rates", "expectations", "fed", "consumer", "spending", "retail", "monetary"},
+    "Legal / Judicial Conflict": {"legal", "judicial", "court", "courts", "fake", "elector", "electors", "appeal", "trial", "charges"},
+    "Military Escalation": {"regional", "military", "escalation", "conflict", "pressure", "hezbollah", "houthi"},
+    "Diplomatic Negotiation": {"diplomacy", "diplomatic", "negotiation", "negotiations", "ceasefire", "talks", "pressure"},
+    "Immigration / Civil Rights": {"immigration", "enforcement", "civil", "rights", "border", "asylum", "deportation"},
+    "Energy / Oil Markets": {"oil", "energy", "market", "markets", "supply", "volatility", "shipping", "hormuz"},
+    "Public Health": {"public", "health", "outbreak", "warning", "epidemic", "disease"},
+    "Technology / AI Regulation": {"technology", "regulation", "artificial", "intelligence", "model", "chip", "cybersecurity"},
+    "Election / Political Transition": {"election", "runoff", "political", "transition", "presidency", "government"},
+}
+
+TITLE_STOPWORDS = {
+    "after",
+    "amid",
+    "and",
+    "between",
+    "from",
+    "into",
+    "near",
+    "over",
+    "that",
+    "this",
+    "today",
+    "with",
+    "while",
+}
+
+
+def evidence_text(items: list[SemanticRecord]) -> str:
+    return clean_text(
+        " ".join(
+            part
+            for record in items
+            for part in (record.title, record.description, record.article_text[:1600], " ".join(record.topics), " ".join(record.frames))
+            if part
+        )
+    )
+
+
+def count_identity_terms(text: str, terms: tuple[str, ...]) -> Counter[str]:
+    lower = text.lower()
+    counts: Counter[str] = Counter()
+    for term in terms:
+        pattern = rf"\b{re.escape(term.lower())}\b"
+        hits = re.findall(pattern, lower)
+        if hits:
+            counts[term] += len(hits)
+    return counts
+
+
+def identity_term_article_count(items: list[SemanticRecord], terms: tuple[str, ...]) -> int:
+    return sum(1 for record in items if count_identity_terms(evidence_text([record]), terms))
+
+
+def meaningful_entity_values(items: list[SemanticRecord], labels: set[str] | None = None, limit: int = 10) -> list[str]:
+    weighted: Counter[str] = Counter()
+    title_hits: Counter[str] = Counter()
+    source_sets: dict[str, set[str]] = {}
+    for record in items:
+        title_lower = record.title.lower()
+        for value in entity_values(record.entities, labels):
+            key = value.strip()
+            if not key or key.lower() in IDENTITY_BROAD_TERMS:
+                continue
+            weighted[key] += max(0.5, record.content_weight or 0.5)
+            source_sets.setdefault(key, set()).add(record.source)
+            if key.lower() in title_lower:
+                title_hits[key] += 1
+    scored = [
+        (score + len(source_sets.get(value, set())) + (title_hits[value] * 1.5), value)
+        for value, score in weighted.items()
+    ]
+    return [value for _, value in sorted(scored, reverse=True)[:limit]]
+
+
+def mapped_article_identity_category(record: SemanticRecord) -> str:
+    return ARTICLE_CATEGORY_TO_IDENTITY.get(record.article_category, "")
+
+
+def dominant_identity_category(items: list[SemanticRecord], text: str) -> dict[str, Any]:
+    candidates: list[dict[str, Any]] = []
+    source_groups = {record.source_group for record in items if record.source_group}
+    for category, terms in IDENTITY_RULES.items():
+        term_counts = count_identity_terms(text, terms)
+        if not term_counts:
+            candidates.append(
+                {
+                    "category": category,
+                    "confidence_score": 20.0,
+                    "matched_terms": [],
+                    "article_count": 0,
+                    "source_count": 0,
+                }
+            )
+            continue
+        article_count = identity_term_article_count(items, terms)
+        source_count = sum(1 for record in items if count_identity_terms(evidence_text([record]), terms) and record.source)
+        score = min(
+            95.0,
+            35.0
+            + min(5, len(term_counts)) * 7.0
+            + min(5, article_count) * 5.0
+            + min(4, len(source_groups)) * 3.0
+            + min(6, sum(term_counts.values())) * 2.0,
+        )
+        candidates.append(
+            {
+                "category": category,
+                "confidence_score": round(score, 1),
+                "matched_terms": [term for term, _ in term_counts.most_common(10)],
+                "article_count": article_count,
+                "source_count": source_count,
+            }
+        )
+
+    best = max(candidates, key=lambda item: (item["confidence_score"], item["article_count"], len(item["matched_terms"])))
+
+    mapped_counts: Counter[str] = Counter()
+    for record in items:
+        mapped = mapped_article_identity_category(record)
+        if mapped and record.article_category_confidence >= 70:
+            mapped_counts[mapped] += 1
+    if mapped_counts:
+        mapped_category, mapped_count = mapped_counts.most_common(1)[0]
+        mapped_terms = count_identity_terms(text, IDENTITY_RULES.get(mapped_category, ()))
+        best_terms = count_identity_terms(text, IDENTITY_RULES.get(best["category"], ()))
+        if (
+            mapped_category != best["category"]
+            and mapped_terms
+            and (best["confidence_score"] < 70.0 or mapped_count >= max(2, math.ceil(len(items) * 0.5)) or sum(mapped_terms.values()) > sum(best_terms.values()))
+        ):
+            best = {
+                "category": mapped_category,
+                "confidence_score": max(70.0, min(92.0, 45.0 + mapped_count * 10.0 + len(mapped_terms) * 5.0)),
+                "matched_terms": [term for term, _ in mapped_terms.most_common(10)],
+                "article_count": mapped_count,
+                "source_count": len({record.source for record in items if mapped_article_identity_category(record) == mapped_category}),
+                "warning": "category_regression_prevented",
+            }
+
+    if not best["matched_terms"]:
+        best["confidence_score"] = min(40.0, best["confidence_score"])
+    return best
+
+
+def build_identity_title(category: str, text: str, countries: list[str], entities: list[str], organizations: list[str]) -> str:
+    lower = text.lower()
+    entity_set = {item.lower() for item in entities + countries + organizations}
+
+    if category == "Consumer Economy / Monetary Policy":
+        if re.search(r"\b(fed|federal reserve|jobs|payrolls|unemployment|labor market|rate hikes|rates)\b", lower):
+            return "U.S. Labor Market and Fed Rate Expectations"
+        if re.search(r"\b(retail|consumer spending|consumer|sales)\b", lower):
+            return "Consumer Spending and Retail Economy Outlook"
+        return "U.S. Economic Policy and Markets"
+
+    if category == "Legal / Judicial Conflict":
+        if "arizona" in lower and re.search(r"\bfake electors?\b", lower):
+            return "Arizona Fake-Elector Legal Conflict"
+        lead = countries[0] if countries else (entities[0] if entities else "")
+        return f"{lead} Legal/Judicial Conflict".strip() if lead else "Legal/Judicial Conflict"
+
+    if category == "Military Escalation":
+        if ("ukraine" in lower or "ukrainian" in lower) and ("russia" in lower or "russian" in lower):
+            return "Ukraine-Russia Conflict and Military Pressure"
+        if "israel" in lower and "hezbollah" in lower and "lebanon" in lower:
+            return "Israel-Hezbollah Escalation in Lebanon"
+        if "gaza" in lower and "israel" in lower:
+            return "Gaza Military Escalation and Civilian Pressure"
+        if "iran" in lower:
+            return "Iran-Linked Regional Military Escalation"
+        lead = countries[0] if countries else (organizations[0] if organizations else "")
+        return f"{lead} Military Escalation".strip() if lead else "Regional Military Escalation"
+
+    if category == "Diplomatic Negotiation":
+        if ("ukraine" in lower or "zelenskyy" in lower) and ("russia" in lower or "putin" in lower):
+            return "Ukraine-Russia Conflict and Negotiation Pressure"
+        if "iran" in lower and re.search(r"\b(united states|u\.s\.|nuclear|talks|negotiation)\b", lower):
+            return "Iran-U.S. Nuclear Diplomacy"
+        if "gaza" in lower and re.search(r"\b(ceasefire|talks|negotiation|truce)\b", lower):
+            return "Gaza Ceasefire and Regional Diplomacy"
+        if len(countries) >= 2:
+            return f"{countries[0]}-{countries[1]} Diplomatic Negotiation"
+        lead = countries[0] if countries else (entities[0] if entities else "")
+        return f"{lead} Diplomatic Negotiation".strip() if lead else "Diplomatic Negotiation"
+
+    if category == "Immigration / Civil Rights":
+        if "civil rights" in lower:
+            return "Immigration Enforcement and Civil Rights Conflict"
+        return "Immigration Enforcement and Border Policy"
+
+    if category == "Energy / Oil Markets":
+        if re.search(r"\b(oil|crude|opec|hormuz|tanker|shipping|fuel)\b", lower):
+            return "Oil Supply and Energy Market Volatility"
+        return "Energy Market Volatility"
+
+    if category == "Public Health":
+        disease = next((term for term in ("Ebola", "Virus", "Disease") if term.lower() in lower), "")
+        return f"{disease} Public Health Outbreak Warning".strip() if disease else "Public Health Outbreak Warning"
+
+    if category == "Technology / AI Regulation":
+        if re.search(r"\b(ai|artificial intelligence)\b", lower):
+            return "AI and Technology Regulation"
+        return "Technology Security and Infrastructure"
+
+    if category == "Election / Political Transition":
+        if "colombia" in lower:
+            return "Colombia Election Runoff and Political Transition"
+        if "hungary" in lower or "orban" in lower or "magyar" in lower:
+            return "Hungarian Political Transition"
+        lead = countries[0] if countries else ""
+        return f"{lead} Election and Political Transition".strip() if lead else "Election and Political Transition"
+
+    return entities[0] if entities else "Validated Narrative"
+
+
+def title_validation(title: str, category: str, text: str) -> dict[str, Any]:
+    evidence_lower = text.lower()
+    allowed_terms = set(GENERAL_TITLE_TERMS) | TITLE_TERMS_BY_CATEGORY.get(category, set())
+    words = [
+        word
+        for word in re.findall(r"[A-Za-z][A-Za-z-]{2,}", title.lower())
+        if word not in TITLE_STOPWORDS and len(word) >= 4
+    ]
+    supported: list[str] = []
+    unsupported: list[str] = []
+    for word in sorted(set(words)):
+        if word in allowed_terms or re.search(rf"\b{re.escape(word)}\b", evidence_lower):
+            supported.append(word)
+        else:
+            unsupported.append(word)
+    return {
+        "supported_terms": supported,
+        "unsupported_terms": unsupported,
+        "title_supported_terms_count": len(supported),
+        "title_unsupported_terms_count": len(unsupported),
+        "title_validation_passed": len(unsupported) == 0,
+    }
+
+
+def identity_confidence_label(
+    items: list[SemanticRecord],
+    category_score: float,
+    title_passed: bool,
+    shared_signal_count: int,
+) -> str:
+    sources = {record.source for record in items if record.source}
+    source_groups = {record.source_group for record in items if record.source_group}
+    if not title_passed:
+        return "Low" if items else "Invalid"
+    if len(items) >= 3 and len(sources) >= 2 and len(source_groups) >= 2 and shared_signal_count >= 2 and category_score >= 70:
+        return "High"
+    if len(items) >= 2 and len(sources) >= 2 and shared_signal_count >= 1 and category_score >= 60:
+        return "Moderate"
+    if len(items) == 1 and category_score >= 75:
+        return "Low"
+    if category_score < 40:
+        return "Invalid"
+    return "Low"
+
+
+def build_narrative_identity(cluster: Any, candidate_id: str, items: list[SemanticRecord]) -> dict[str, Any]:
+    text = evidence_text(items)
+    countries = meaningful_entity_values(items, {"COUNTRY"}, 8)
+    entities = meaningful_entity_values(items, {"COUNTRY", "ORGANIZATION", "MILITARY_GROUP", "PERSON", "COMPANY"}, 12)
+    organizations = meaningful_entity_values(items, {"ORGANIZATION", "MILITARY_GROUP", "COMPANY"}, 8)
+    frames = [frame for frame, _ in Counter(frame for record in items for frame in record.frames if frame != "Low-confidence").most_common(6)]
+    category_result = dominant_identity_category(items, text)
+    category = category_result["category"]
+    warning_flags: list[str] = []
+    if category_result.get("warning"):
+        warning_flags.append(str(category_result["warning"]))
+    event_terms = category_result.get("matched_terms", [])
+    title = build_identity_title(category, text, countries, entities, organizations)
+    validation = title_validation(title, category, text)
+    if not validation["title_validation_passed"]:
+        warning_flags.append("title_regenerated_after_unsupported_terms")
+        title = build_identity_title(category, text, countries, entities, organizations)
+        validation = title_validation(title, category, text)
+    shared_signal_count = sum(
+        1
+        for value in (
+            bool(countries),
+            bool(organizations),
+            bool(event_terms),
+            bool(frames),
+        )
+        if value
+    )
+    confidence = identity_confidence_label(items, float(category_result["confidence_score"]), bool(validation["title_validation_passed"]), shared_signal_count)
+    reject_reason = ""
+    if confidence == "Invalid":
+        reject_reason = "No shared evidence supported a narrative identity"
+    elif not validation["title_validation_passed"]:
+        reject_reason = "Generated title contained unsupported terms"
+
+    regression_checks: list[dict[str, Any]] = []
+    for record in items:
+        article_category = mapped_article_identity_category(record)
+        conflict = bool(article_category and article_category != category and record.article_category_confidence >= 70)
+        action = "none"
+        reason = ""
+        if conflict:
+            own_terms = count_identity_terms(evidence_text([record]), IDENTITY_RULES.get(article_category, ()))
+            candidate_terms = count_identity_terms(evidence_text([record]), IDENTITY_RULES.get(category, ()))
+            if own_terms and not candidate_terms:
+                action = "preserved article final_category"
+                reason = "candidate identity lacks article-level category evidence"
+                if "category_regression_prevented" not in warning_flags:
+                    warning_flags.append("category_regression_prevented")
+            else:
+                action = "allowed mixed-category narrative"
+                reason = "candidate and article both have supporting evidence"
+        regression_checks.append(
+            {
+                "article_title": record.title,
+                "article_final_category": record.article_category,
+                "candidate_identity_category": category,
+                "conflict_detected": conflict,
+                "action_taken": action,
+                "reason": reason,
+            }
+        )
+
+    rescue_rows: list[dict[str, Any]] = []
+    for record in items:
+        original_issue = record.assembly_pool_reason if "delayed final validation" in record.assembly_pool_reason else ""
+        shared_entities = [item for item in entities if item.lower() in evidence_text([record]).lower()]
+        shared_countries = [item for item in countries if item.lower() in evidence_text([record]).lower()]
+        record_event_terms = [term for term in event_terms if re.search(rf"\b{re.escape(term.lower())}\b", evidence_text([record]).lower())]
+        if original_issue and (shared_entities or shared_countries or record_event_terms):
+            record.identity_rescued_article = True
+            record.identity_rescue_reason = "shared dominant entity/geography/event"
+            rescue_rows.append(
+                {
+                    "article_title": record.title,
+                    "original_status": original_issue,
+                    "rescued_into_candidate": candidate_id,
+                    "shared_entities": shared_entities,
+                    "shared_countries": shared_countries,
+                    "shared_event_types": record_event_terms,
+                    "rescue_reason": record.identity_rescue_reason,
+                }
+            )
+
+    return {
+        "candidate_id": candidate_id,
+        "old_title": getattr(cluster, "name", "") or "",
+        "canonical_story_name": title,
+        "display_title": title,
+        "identity_category": category,
+        "identity_confidence": confidence,
+        "identity_confidence_score": round(float(category_result["confidence_score"]), 1),
+        "dominant_entities": entities[:10],
+        "dominant_countries": countries[:8],
+        "dominant_organizations": organizations[:8],
+        "dominant_event_types": event_terms[:10],
+        "dominant_frames": frames[:6],
+        "identity_reject_reason": reject_reason,
+        "identity_warning_flags": sorted(set(warning_flags)),
+        **validation,
+        "category_regression_checks": regression_checks,
+        "identity_rescues": rescue_rows,
+    }
+
+
 def candidate_narratives_from_clusters(clusters: list[Any], records: list[SemanticRecord]) -> list[dict[str, Any]]:
     by_index = {record.index: record for record in records}
     candidates: list[dict[str, Any]] = []
@@ -449,12 +1019,54 @@ def candidate_narratives_from_clusters(clusters: list[Any], records: list[Semant
         frames = Counter(frame for record in items for frame in record.frames if frame != "Low-confidence")
         avg_relevance = round(sum(record.quality_score for record in items) / max(1, len(items)), 1)
         evidence_strength = cluster_evidence_strength(items)
+        candidate_id = f"C{cluster_number}"
+        identity = build_narrative_identity(cluster, candidate_id, items)
         promotion_status = cluster_promotion_status(items, evidence_strength, contamination_rate=0.0)
+        if identity["identity_confidence"] == "Invalid":
+            promotion_status = "Rejected After Assembly"
+        elif identity["identity_confidence"] == "Low" and promotion_status == "Top Story Candidate":
+            promotion_status = "Near-Miss Narrative"
+        elif not identity["title_validation_passed"] and promotion_status == "Top Story Candidate":
+            promotion_status = "Other Notable Development"
+        for record in items:
+            record.cluster_name = identity["display_title"]
+            record.canonical_story_name = identity["canonical_story_name"]
+            record.identity_category = identity["identity_category"]
+            record.identity_confidence = identity["identity_confidence"]
+            record.identity_warning_flags = list(identity["identity_warning_flags"])
+            record.identity_reject_reason = identity["identity_reject_reason"]
+            record.title_supported_terms_count = identity["title_supported_terms_count"]
+            record.title_unsupported_terms_count = identity["title_unsupported_terms_count"]
+            record.title_validation_passed = bool(identity["title_validation_passed"])
+            record.promotion_status = promotion_status
+            if promotion_status == "Rejected After Assembly":
+                record.used_for_analysis = False
+                record.kept_or_rejected = "rejected"
+                record.exclude_from_narrative = True
+                record.cluster_reject_reason = identity["identity_reject_reason"] or "Invalid narrative identity"
+                record.reject_reason = "rejected after assembly: invalid narrative identity"
         candidates.append(
             {
-                "candidate_id": f"C{cluster_number}",
-                "canonical_story_name": cluster.name,
-                "display_title": cluster.name,
+                "candidate_id": candidate_id,
+                "old_title": identity["old_title"],
+                "canonical_story_name": identity["canonical_story_name"],
+                "display_title": identity["display_title"],
+                "identity_category": identity["identity_category"],
+                "identity_confidence": identity["identity_confidence"],
+                "identity_confidence_score": identity["identity_confidence_score"],
+                "dominant_entities": identity["dominant_entities"],
+                "dominant_countries": identity["dominant_countries"],
+                "dominant_organizations": identity["dominant_organizations"],
+                "dominant_event_types": identity["dominant_event_types"],
+                "identity_reject_reason": identity["identity_reject_reason"],
+                "identity_warning_flags": identity["identity_warning_flags"],
+                "supported_title_terms": identity["supported_terms"],
+                "unsupported_title_terms": identity["unsupported_terms"],
+                "title_supported_terms_count": identity["title_supported_terms_count"],
+                "title_unsupported_terms_count": identity["title_unsupported_terms_count"],
+                "title_validation_passed": identity["title_validation_passed"],
+                "category_regression_checks": identity["category_regression_checks"],
+                "identity_rescues": identity["identity_rescues"],
                 "articles": [
                     {
                         "index": record.index,
@@ -478,7 +1090,7 @@ def candidate_narratives_from_clusters(clusters: list[Any], records: list[Semant
                 "evidence_strength": evidence_strength,
                 "contamination_rate": 0.0,
                 "promotion_status": promotion_status,
-                "rejection_reason": "" if promotion_status != "Rejected After Assembly" else "No narrative fit or insufficient shared signal",
+                "rejection_reason": "" if promotion_status != "Rejected After Assembly" else (identity["identity_reject_reason"] or "No narrative fit or insufficient shared signal"),
             }
         )
     return candidates
@@ -523,6 +1135,15 @@ def record_to_json(record: SemanticRecord) -> dict[str, Any]:
         "assembly_rejection_reason": record.assembly_rejection_reason,
         "candidate_id": record.candidate_id,
         "canonical_story_name": record.canonical_story_name,
+        "identity_category": record.identity_category,
+        "identity_confidence": record.identity_confidence,
+        "identity_warning_flags": record.identity_warning_flags,
+        "identity_reject_reason": record.identity_reject_reason,
+        "identity_rescued_article": record.identity_rescued_article,
+        "identity_rescue_reason": record.identity_rescue_reason,
+        "title_supported_terms_count": record.title_supported_terms_count,
+        "title_unsupported_terms_count": record.title_unsupported_terms_count,
+        "title_validation_passed": record.title_validation_passed,
         "promotion_status": record.promotion_status,
         "evidence_strength": record.evidence_strength,
         "source_mix_status": record.source_mix_status,
@@ -777,6 +1398,18 @@ def build_output(args: argparse.Namespace) -> tuple[dict[str, Any], list[Semanti
         for record_index in cluster.record_indices
         if record_index is not None
     }
+    category_regression_checks = [
+        row
+        for candidate in candidate_narratives
+        for row in candidate.get("category_regression_checks", [])
+    ]
+    identity_rescues = [
+        row
+        for candidate in candidate_narratives
+        for row in candidate.get("identity_rescues", [])
+    ]
+    title_validation_failures = sum(1 for candidate in candidate_narratives if not candidate.get("title_validation_passed", False))
+    category_regression_count = sum(1 for row in category_regression_checks if row.get("conflict_detected"))
 
     output = {
         "available": True,
@@ -802,6 +1435,7 @@ def build_output(args: argparse.Namespace) -> tuple[dict[str, Any], list[Semanti
             "evidence_rule": "Metadata-only records support entity/topic/narrative detection but are weaker evidence for detailed claims.",
             "category_confidence_rule": "Records marked Low-confidence miscellaneous article are excluded from narrative generation.",
             "narrative_assembly_rule": "Hard junk is rejected first, then entity/geography/frame signals build a narrative assembly pool before category-based final rejection.",
+            "narrative_identity_rule": "Candidate narratives are renamed and categorized from article evidence before validation, promotion, and report generation.",
             "source_mix_rule": "Records sent to Ollama are balanced across source groups; dominant outlets are capped so one source cannot flood narrative generation.",
             "appendix_rule": "Only records with used_for_analysis=true should appear in the final appendix.",
         },
@@ -814,6 +1448,39 @@ def build_output(args: argparse.Namespace) -> tuple[dict[str, Any], list[Semanti
         },
         "duplicate_groups": duplicate_groups,
         "semantic_narrative_clusters": [asdict(cluster) for cluster in narrative_clusters],
+        "narrative_identity": {
+            "available": True,
+            "identity_count": len(candidate_narratives),
+            "title_validation_failures": title_validation_failures,
+            "category_regression_count": category_regression_count,
+            "rescued_article_count": len(identity_rescues),
+            "identities": [
+                {
+                    "candidate_id": candidate.get("candidate_id", ""),
+                    "old_title": candidate.get("old_title", ""),
+                    "canonical_story_name": candidate.get("canonical_story_name", ""),
+                    "display_title": candidate.get("display_title", ""),
+                    "identity_category": candidate.get("identity_category", ""),
+                    "identity_confidence": candidate.get("identity_confidence", ""),
+                    "identity_confidence_score": candidate.get("identity_confidence_score", 0),
+                    "dominant_entities": candidate.get("dominant_entities", []),
+                    "dominant_countries": candidate.get("dominant_countries", []),
+                    "dominant_organizations": candidate.get("dominant_organizations", []),
+                    "dominant_event_types": candidate.get("dominant_event_types", []),
+                    "dominant_frames": candidate.get("dominant_frames", []),
+                    "identity_reject_reason": candidate.get("identity_reject_reason", ""),
+                    "identity_warning_flags": candidate.get("identity_warning_flags", []),
+                    "supported_title_terms": candidate.get("supported_title_terms", []),
+                    "unsupported_title_terms": candidate.get("unsupported_title_terms", []),
+                    "title_supported_terms_count": candidate.get("title_supported_terms_count", 0),
+                    "title_unsupported_terms_count": candidate.get("title_unsupported_terms_count", 0),
+                    "title_validation_passed": candidate.get("title_validation_passed", False),
+                }
+                for candidate in candidate_narratives
+            ],
+            "category_regression_checks": category_regression_checks,
+            "identity_rescues": identity_rescues,
+        },
         "narrative_assembly": {
             "available": True,
             "assembly_pool_count": len(deduped),
@@ -836,10 +1503,10 @@ def build_output(args: argparse.Namespace) -> tuple[dict[str, Any], list[Semanti
                     "source": record.source,
                     "original_issue": record.assembly_pool_reason,
                     "rescued_into_narrative": record.cluster_name,
-                    "reason": "Entity/geography/frame overlap kept this article after delayed category validation.",
+                    "reason": record.identity_rescue_reason or "Entity/geography/frame overlap kept this article after delayed category validation.",
                 }
                 for record in records
-                if record.used_for_analysis and record.cluster_id and "delayed final validation" in record.assembly_pool_reason
+                if record.used_for_analysis and record.cluster_id and ("delayed final validation" in record.assembly_pool_reason or record.identity_rescued_article)
             ],
             "rejected_after_assembly": [
                 {
@@ -913,6 +1580,19 @@ def main(argv: list[str] | None = None) -> None:
         write_candidate_narratives_debug_csv(
             sibling_debug_path("candidate_narratives_debug"),
             list(narrative_assembly.get("candidate_narratives", [])),
+        )
+        narrative_identity = output.get("narrative_identity", {})
+        write_narrative_identity_debug_csv(
+            sibling_debug_path("narrative_identity_debug"),
+            list(narrative_identity.get("identities", [])),
+        )
+        write_category_regression_debug_csv(
+            sibling_debug_path("category_regression_debug"),
+            list(narrative_identity.get("category_regression_checks", [])),
+        )
+        write_identity_rescue_debug_csv(
+            sibling_debug_path("identity_rescue_debug"),
+            list(narrative_identity.get("identity_rescues", [])),
         )
         write_rescued_articles_debug_csv(
             sibling_debug_path("rescued_articles_debug"),
