@@ -576,4 +576,60 @@ $correctionAnalysis = [pscustomobject][ordered]@{ ai_ready_records = @($wisconsi
 $correctionRows = @(Get-ClassificationCorrectionRows -AnalysisJson $correctionAnalysis)
 Assert-True -Condition ($correctionRows.Count -ge 2) -Message "Classification corrections debug rows were not generated."
 
+$otherNotableArticle = [pscustomobject][ordered]@{
+  title = "Ukraine diplomacy track draws new sanctions talks"
+  source = "Reuters"
+  description = "Officials described Ukraine talks, sanctions, Russia, and diplomatic pressure."
+  article_text = "Officials described Ukraine talks, sanctions, Russia, and diplomatic pressure."
+  article_category = "Diplomacy / Sanctions"
+  relevance_score = 42
+  category_confidence = 88
+}
+$otherNotableAnalysis = [pscustomobject][ordered]@{
+  ai_ready_records = @($otherNotableArticle)
+  validated_stories = @()
+  other_notable_developments = @(
+    [pscustomobject][ordered]@{
+      narrative = "Ukraine Diplomacy and Sanctions Pressure"
+      supporting_articles = @(
+        [pscustomobject][ordered]@{
+          headline = "Ukraine diplomacy track draws new sanctions talks"
+          source = "Reuters"
+        }
+      )
+    }
+  )
+  emerging_signals = @()
+  narrative_integrity = [pscustomobject][ordered]@{ orphan_articles = @(); story_rows = @(); emerging_signals = @() }
+}
+$otherDispositionRows = @(Get-ArticleDispositionRows -AnalysisJson $otherNotableAnalysis)
+Assert-True -Condition ($otherDispositionRows.Count -eq 1) -Message "Other notable fixture did not produce a disposition row."
+Assert-Matches -Text ([string](Get-ObjectValue -Object $otherDispositionRows[0] -Name "final_decision")) -Pattern "Used in Other Notable Development" -Message "Other notable supporting article was not marked as used."
+
+$evidenceDispositionRows = @(
+  [pscustomobject][ordered]@{ title = "Validated Iran talks story"; source = "AP News"; source_group = "wire_institutional"; final_decision = "Used in Validated Story"; primary_reason = "Strong entity/topic overlap"; relevance_score = 45; category = "Diplomacy / Sanctions"; entities = "Iran; United States" },
+  [pscustomobject][ordered]@{ title = "Other notable Ukraine diplomacy story"; source = "Reuters"; source_group = "wire_institutional"; final_decision = "Used in Other Notable Development"; primary_reason = "Validated secondary narrative evidence"; relevance_score = 42; category = "Diplomacy / Sanctions"; entities = "Ukraine; Russia" },
+  [pscustomobject][ordered]@{ title = "Single-source ICE civil rights case"; source = "NBC News"; source_group = "us_mainstream"; final_decision = "Used in Emerging Signal"; primary_reason = "Single-source signal"; relevance_score = 35; category = "Immigration / Civil Rights"; candidate_group = "Immigration / Civil Rights"; entities = "ICE; United States" },
+  [pscustomobject][ordered]@{ title = "Oil market watches OPEC supply"; source = "CNBC"; source_group = "financial_market"; final_decision = "Orphan Candidate"; primary_reason = "No validated narrative support"; relevance_score = 45; category = "Energy / Oil Markets"; candidate_group = "Energy / Oil Markets"; entities = "OPEC; oil; Gulf" },
+  [pscustomobject][ordered]@{ title = "Reuters reports crude supply pressure"; source = "Reuters"; source_group = "wire_institutional"; final_decision = "Orphan Candidate"; primary_reason = "No validated narrative support"; relevance_score = 44; category = "Energy / Oil Markets"; candidate_group = "Energy / Oil Markets"; entities = "OPEC; oil; Gulf" },
+  [pscustomobject][ordered]@{ title = "Thin but retained local governance signal"; source = "Guardian"; source_group = "international_governance"; final_decision = "Orphan Candidate"; primary_reason = "No validated narrative support"; relevance_score = 24; category = "Government / Institutions"; candidate_group = "Government / Institutions"; entities = "Parliament" },
+  [pscustomobject][ordered]@{ title = "Author bio should not be rescued"; source = "NBC News"; source_group = "us_mainstream"; final_decision = "Rejected - Boilerplate"; primary_reason = "Author/site boilerplate or non-article page"; relevance_score = 60; category = "Low-confidence miscellaneous article"; entities = "NBC News" },
+  [pscustomobject][ordered]@{ title = "Mismatched article rejected after validation"; source = "CNN"; source_group = "us_mainstream"; final_decision = "Rejected - Topic/Entity Mismatch"; primary_reason = "Failed topic/entity validation"; relevance_score = 39; category = "Diplomacy / Sanctions"; entities = "Colombia" }
+)
+$evidenceCandidateRows = @(
+  [pscustomobject][ordered]@{ "Candidate Narrative" = "Energy / Oil Markets"; Articles = 2; Sources = "CNBC, Reuters"; "Source Groups" = 2; "Avg Score" = 44.5; "Promotion Score" = 88; "Evidence Strength" = "Moderate"; Status = "Monitoring - candidate signal"; Reason = "Related retained evidence failed one promotion requirement."; "Shared Entities" = "OPEC, oil"; "Missing Requirement" = "Needs final report-state promotion"; "Recommended Action" = "Review for Other Notable promotion" }
+)
+$evidenceRows = @(Get-EvidenceUtilizationRows -AnalysisJson ([pscustomobject][ordered]@{}) -ArticleDispositionRows $evidenceDispositionRows -NarrativeCandidateRows $evidenceCandidateRows)
+$evidenceSummary = Get-EvidenceUtilizationSummary -Rows $evidenceRows
+Assert-True -Condition (@($evidenceRows | Where-Object { $_.article_title -match "Author bio" }).Count -eq 0) -Message "Boilerplate rejected record was rescued into evidence utilization."
+Assert-True -Condition (@($evidenceRows | Where-Object { $_.final_lane -eq "Validated Top Story" }).Count -eq 1) -Message "Validated top story lane count is wrong."
+Assert-True -Condition (@($evidenceRows | Where-Object { $_.final_lane -eq "Other Notable Development" }).Count -eq 1) -Message "Other notable lane count is wrong."
+Assert-True -Condition (@($evidenceRows | Where-Object { $_.final_lane -eq "Emerging Signal" }).Count -eq 1) -Message "Emerging signal lane count is wrong."
+Assert-True -Condition (@($evidenceRows | Where-Object { $_.final_lane -eq "Near-Miss Narrative" }).Count -eq 2) -Message "Multi-source orphan cluster was not retained as a near-miss narrative."
+Assert-True -Condition (@($evidenceRows | Where-Object { $_.final_lane -eq "Orphan Monitoring" }).Count -eq 1) -Message "Single weak retained signal was not left in orphan monitoring."
+Assert-True -Condition (@($evidenceRows | Where-Object { $_.final_lane -eq "Rejected After Validation" }).Count -eq 1) -Message "Validation-stage rejection was not preserved."
+Assert-True -Condition ([int](Get-ObjectValue -Object $evidenceSummary -Name "retained_records") -eq 7) -Message "Retained evidence denominator is wrong."
+Assert-True -Condition ([int](Get-ObjectValue -Object $evidenceSummary -Name "used_evidence_count") -eq 5) -Message "Evidence utilization numerator does not include near-miss narratives."
+Assert-True -Condition ([double](Get-ObjectValue -Object $evidenceSummary -Name "utilization_rate") -ge 70) -Message "Evidence utilization rate did not count useful secondary lanes."
+
 Write-Host "PowerShell report quality regressions passed."
