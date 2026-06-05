@@ -131,6 +131,26 @@ When `-KeepDebugFiles` is enabled, inspect:
 
 The reconciliation file shows each assembled candidate's final lane: `Validated Top Story`, `Other Notable Development`, `Emerging Signal`, `Near-Miss Narrative`, or `Rejected After Validation`. Strong assembled candidates must either appear in the report or show a concrete validation blocker.
 
+## Narrative Identity Engine
+
+After candidate narratives are assembled, the pre-AI layer now verifies what each candidate is actually about before validation and promotion. It builds titles and categories from article titles, cleaned excerpts, entities, countries, organizations, event terms, and frame tags rather than trusting stale cluster labels.
+
+The identity engine:
+
+- rewrites stale candidate names when the evidence points elsewhere
+- prevents category regression, such as legal stories becoming public-health stories
+- blocks unsupported title terms, such as `Colombia` or `Iran`, when those terms are absent from the candidate evidence
+- keeps low-confidence identities out of the Top Story lane
+- rescues related low-confidence records when they share dominant geography, entities, or event terms
+
+When `-KeepDebugFiles` is enabled, inspect:
+
+- `narrative_identity_debug_YYYY-MM-DD.csv`
+- `category_regression_debug_YYYY-MM-DD.csv`
+- `identity_rescue_debug_YYYY-MM-DD.csv`
+
+The quality dashboard includes a `Narrative Identity Engine` section showing old title, new title, identity category, confidence, dominant signals, title validation, and category regression checks.
+
 ## Long Mode
 ```
 ----------------------------------------------------
