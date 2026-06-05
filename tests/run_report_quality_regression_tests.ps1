@@ -2,6 +2,7 @@
 param()
 
 $ErrorActionPreference = "Stop"
+Set-StrictMode -Version Latest
 
 $projectRoot = Split-Path -Parent $PSScriptRoot
 $dailyScript = Join-Path -Path $projectRoot -ChildPath "daily_free_news.ps1"
@@ -248,6 +249,31 @@ $candidateRows = Get-NarrativeCandidateRows -DispositionRows @(
 Assert-True -Condition (@($candidateRows | Where-Object { $_.Status -eq "Promoted to Top Story" }).Count -eq 0) -Message "Candidate narrative was labeled Promoted to Top Story without report integration."
 Assert-Matches -Text ([string]$candidateRows[0].Status) -Pattern "Emerging|Monitoring|Rejected" -Message "Candidate narrative status was not constrained to non-top-story states."
 
+$renamedStory = [pscustomobject][ordered]@{
+  narrative = "Israel-Hezbollah Ceasefire Breakdown Raises Lebanon Escalation Risk"
+  name = "Israel-Hezbollah Ceasefire Breakdown Raises Lebanon Escalation Risk"
+  shared_entities = @("Putin", "Ukraine", "Zelenskyy", "Israel", "Lebanon", "Hezbollah")
+  source_group_framing = @(
+    [pscustomobject][ordered]@{ source_group = "BBC/France24/Guardian"; represented_count = 1; example_headlines = @("Zelenskyy calls for face-to-face Ukraine war negotiations in letter to Putin"); dominant_frames = @("Political") },
+    [pscustomobject][ordered]@{ source_group = "CNN/NBC"; represented_count = 1; example_headlines = @("Exclusive: Israel sent troops to Azerbaijan during Iran war as part of secret network across region, sources say"); dominant_frames = @("Military", "Security") },
+    [pscustomobject][ordered]@{ source_group = "AP/Reuters"; represented_count = 1; example_headlines = @("Hezbollah rejects ceasefire as Israeli strikes kill 4"); dominant_frames = @("Diplomatic", "Military") }
+  )
+  supporting_articles = @(
+    [pscustomobject][ordered]@{ headline = "Zelenskyy calls for face-to-face Ukraine war negotiations in letter to Putin"; outlet = "The Guardian"; source_group = "international_governance"; excerpt = "Ukrainian president proposes meeting in neutral third country as Trump says both sides have to make compromises." },
+    [pscustomobject][ordered]@{ headline = "Exclusive: Israel sent troops to Azerbaijan during Iran war as part of secret network across region, sources say"; outlet = "CNN"; source_group = "us_mainstream"; excerpt = "Israel secretly deployed elite military and intelligence units to Azerbaijan during the war with Iran." },
+    [pscustomobject][ordered]@{ headline = "Hezbollah rejects ceasefire as Israeli strikes kill 4"; outlet = "AP News"; source_group = "wire_institutional"; excerpt = "Hezbollah rejected the latest ceasefire agreement and demanded a complete Israeli withdrawal from Lebanon." }
+  )
+}
+$renamedAiReady = @(
+  [pscustomobject][ordered]@{ title = "Zelenskyy calls for face-to-face Ukraine war negotiations in letter to Putin"; source = "The Guardian"; source_group = "international_governance"; frames = @("Diplomatic", "Political", "Military"); article_text = "Ukraine and Russia negotiations involving Zelenskyy and Putin."; relevance_score = 45 },
+  [pscustomobject][ordered]@{ title = "Exclusive: Israel sent troops to Azerbaijan during Iran war as part of secret network across region, sources say"; source = "CNN"; source_group = "us_mainstream"; frames = @("Regional Stability", "Military", "Security"); article_text = "Israel deployed military and intelligence units in a regional conflict network."; relevance_score = 58 },
+  [pscustomobject][ordered]@{ title = "Hezbollah rejects ceasefire as Israeli strikes kill 4"; source = "AP News"; source_group = "wire_institutional"; frames = @("Regional Stability", "Military", "Diplomatic", "Security", "Political"); article_text = "Hezbollah rejected the ceasefire as Israeli strikes killed people in Lebanon."; relevance_score = 62 }
+)
+Repair-StoryEvidenceForCurrentTitle -Story $renamedStory -AiReadyRecords $renamedAiReady | Out-Null
+Assert-True -Condition (@(Get-ObjectValue -Object $renamedStory -Name "supporting_articles").Count -eq 2) -Message "Renamed story evidence repair did not prune mismatched support."
+Assert-NotMatches -Text ((Get-ObjectValue -Object $renamedStory -Name "shared_facts") -join " ") -Pattern "Zelenskyy|Putin" -Message "Mismatched Ukraine key development survived story evidence repair."
+Assert-Matches -Text ((Get-ObjectValue -Object $renamedStory -Name "shared_facts") -join " ") -Pattern "Hezbollah|Israel" -Message "Validated Israel-Hezbollah support was not retained."
+
 $thinAnalysis = [pscustomobject][ordered]@{
   source_coverage = @()
   top_story_narratives = @($story)
@@ -283,5 +309,236 @@ $thinAnalysis = [pscustomobject][ordered]@{
 $thinQuality = New-ReportQualityScore -AnalysisJson $thinAnalysis -PreAiSummaryPath "missing_pre_ai_summary.json" -QualityDebugCsvPath "missing_quality_debug.csv" -FinalReportStats ([pscustomobject][ordered]@{ possible_truncation = $false; missing_sections = @(); appendix_record_count = 1; final_report_has_boilerplate = $false })
 Assert-True -Condition ([double](Get-ObjectValue -Object $thinQuality -Name "overall_score") -le 75) -Message "Quality score was not capped for a one-story/two-record evidence base."
 Assert-Matches -Text ([string](Get-ObjectValue -Object $thinQuality -Name "quality_score_cap_reason")) -Pattern "Score capped" -Message "Quality score cap reason was not recorded."
+
+$wisconsinJudge = [pscustomobject][ordered]@{
+  title = "Federal judge reconsiders jury's guilty verdict for ex-Wisconsin judge"
+  source = "AP News"
+  article_category = "Election / political transition"
+  article_category_confidence = 76
+  description = "A federal judge reviewed a guilty verdict, court filings, a ruling, prosecutors, and a legal challenge."
+  article_text = "The court reviewed a judge, guilty verdict, trial record, prosecutors, and legal challenge after the ruling."
+}
+$wisconsinClassification = Resolve-ClassificationConfidence -Record $wisconsinJudge
+Assert-Matches -Text ([string](Get-ObjectValue -Object $wisconsinClassification -Name "final_category")) -Pattern "Legal / Judicial Conflict" -Message "Wisconsin judge article did not switch to Legal / Judicial Conflict."
+Assert-Matches -Text ([string](Get-ObjectValue -Object $wisconsinClassification -Name "final_decision")) -Pattern "Corrected" -Message "Wisconsin judge classification correction was not recorded."
+
+$lebanonAttack = [pscustomobject][ordered]@{
+  title = "Israeli attacks kill nine in Lebanon, reach Beirut outskirts"
+  source = "Al Jazeera"
+  article_category = "Diplomatic negotiation"
+  article_category_confidence = 76
+  description = "Israeli attacks and airstrikes in Lebanon killed civilians near Beirut and raised Hezbollah escalation concerns."
+  article_text = "The report described Israeli attacks, strikes, Lebanon, Hezbollah, Beirut, and military escalation."
+}
+$lebanonAttackClassification = Resolve-ClassificationConfidence -Record $lebanonAttack
+Assert-Matches -Text ([string](Get-ObjectValue -Object $lebanonAttackClassification -Name "final_category")) -Pattern "Military Escalation" -Message "Lebanon attack article did not switch to Military Escalation."
+
+$lebanonStoryWithContamination = [pscustomobject][ordered]@{
+  narrative = "Israel-Hezbollah Ceasefire Breakdown Raises Lebanon Escalation Risk"
+  importance = "Very High"
+  confidence = "High"
+  cluster_confidence = "High"
+  momentum = "Rising"
+  record_count = 3
+  records_count = 3
+  validated_records_count = 3
+  source_count = 3
+  source_group_count = 2
+  primary_grounding_count = 2
+  average_relevance = 44
+  why_this_matters = "Lebanon escalation pressure raises regional security risk."
+  shared_entities = @("Israel", "Hezbollah", "Lebanon", "Vladimir Putin", "Ukraine")
+  shared_facts = @(
+    "Hezbollah rejects ceasefire as Israeli strikes kill 4",
+    "Guardian reports Israeli strikes near Beirut after Hezbollah warnings",
+    "Zelensky sends open letter to Putin calling for full ceasefire"
+  )
+  source_group_framing = @(
+    [pscustomobject][ordered]@{
+      source_group = "wire_institutional"
+      represented_count = 1
+      dominant_frames = @("Military", "Diplomatic")
+      summary = "Focused on official statements and verified developments."
+      example_headlines = @("Hezbollah rejects ceasefire as Israeli strikes kill 4")
+    },
+    [pscustomobject][ordered]@{
+      source_group = "international_governance"
+      represented_count = 2
+      dominant_frames = @("Military", "Diplomatic")
+      summary = "Mixed international coverage."
+      example_headlines = @(
+        "Guardian reports Israeli strikes near Beirut after Hezbollah warnings",
+        "Zelensky sends open letter to Putin calling for full ceasefire"
+      )
+    }
+  )
+  outlet_framing = @(
+    [pscustomobject][ordered]@{ outlet = "France24"; framing = "Diplomatic ceasefire framing."; example_headlines = @("Zelensky sends open letter to Putin calling for full ceasefire") },
+    [pscustomobject][ordered]@{ outlet = "The Guardian"; framing = "International security framing."; example_headlines = @("Guardian reports Israeli strikes near Beirut after Hezbollah warnings") }
+  )
+  supporting_articles = @(
+    [pscustomobject][ordered]@{
+      headline = "Hezbollah rejects ceasefire as Israeli strikes kill 4"
+      source = "AP News"
+      excerpt = "Hezbollah and Israel traded ceasefire accusations in Lebanon after Israeli strikes."
+    },
+    [pscustomobject][ordered]@{
+      headline = "Guardian reports Israeli strikes near Beirut after Hezbollah warnings"
+      source = "The Guardian"
+      excerpt = "Israeli strikes near Beirut renewed Lebanon escalation fears after Hezbollah warnings."
+    },
+    [pscustomobject][ordered]@{
+      headline = "Zelensky sends open letter to Putin calling for full ceasefire"
+      source = "France24"
+      excerpt = "Ukraine's president urged Russia to consider a full ceasefire in a letter."
+    }
+  )
+}
+$lebanonAiReadyRecords = @(
+  [pscustomobject][ordered]@{
+    title = "Hezbollah rejects ceasefire as Israeli strikes kill 4"
+    source = "AP News"
+    outlet = "AP News"
+    article_category = "Military Escalation"
+    article_category_confidence = 91
+    intelligence_relevance_score = 48
+    source_role = "primary_grounding"
+    access_status = "full_text"
+    content_weight = 1.0
+    source_group = "wire_institutional"
+    frames = @("Military", "Diplomatic")
+    primary_frame = "Military"
+    description = "Hezbollah, Israel, Lebanon, ceasefire, and strikes remained central to escalation reporting."
+    article_text = "Hezbollah and Israel traded ceasefire accusations in Lebanon after Israeli strikes killed civilians."
+  },
+  [pscustomobject][ordered]@{
+    title = "Guardian reports Israeli strikes near Beirut after Hezbollah warnings"
+    source = "The Guardian"
+    outlet = "The Guardian"
+    article_category = "Military Escalation"
+    article_category_confidence = 88
+    intelligence_relevance_score = 43
+    source_role = "supporting_source"
+    access_status = "full_text"
+    content_weight = 0.85
+    source_group = "international_governance"
+    frames = @("Military", "Regional Stability")
+    primary_frame = "Military"
+    description = "Israeli strikes near Beirut renewed Lebanon escalation fears after Hezbollah warnings."
+    article_text = "Israeli strikes near Beirut renewed Lebanon escalation fears after Hezbollah warnings."
+  },
+  [pscustomobject][ordered]@{
+    title = "Zelensky sends open letter to Putin calling for full ceasefire"
+    source = "France24"
+    outlet = "France24"
+    article_category = "Diplomatic Negotiation"
+    article_category_confidence = 90
+    intelligence_relevance_score = 41
+    source_role = "supporting_source"
+    access_status = "full_text"
+    content_weight = 0.85
+    source_group = "international_governance"
+    frames = @("Diplomatic")
+    primary_frame = "Diplomatic"
+    semantic_similarity = 0.78
+    description = "Zelensky urged Putin and Russia to consider a full Ukraine ceasefire."
+    article_text = "Zelensky urged Putin and Russia to consider a full Ukraine ceasefire."
+  }
+)
+$ukraineValidation = Get-SupportingArticleValidation `
+  -Narrative $lebanonStoryWithContamination `
+  -Support $lebanonStoryWithContamination.supporting_articles[2] `
+  -MatchedRecord $lebanonAiReadyRecords[2]
+Assert-True -Condition (-not [bool](Get-ObjectValue -Object $ukraineValidation -Name "validated")) -Message "Ukraine ceasefire article was incorrectly validated inside Lebanon story."
+Assert-Matches -Text ([string](Get-ObjectValue -Object $ukraineValidation -Name "reject_reason")) -Pattern "Entity/topic mismatch" -Message "Ukraine contamination was not rejected for entity/topic mismatch."
+
+$contaminationAnalysis = [pscustomobject][ordered]@{
+  ai_ready_records = @($lebanonAiReadyRecords)
+  top_story_narratives = @($lebanonStoryWithContamination)
+  narrative_superclusters = @($lebanonStoryWithContamination)
+  other_notable_developments = @()
+  rejected_stories = @()
+  topic_intelligence = @()
+}
+Set-NarrativeIntegrityFields -AnalysisJson $contaminationAnalysis | Out-Null
+$cleanedLebanonStory = @((Get-ObjectValue -Object $contaminationAnalysis -Name "top_story_narratives") | Select-Object -First 1)[0]
+$cleanedText = Get-NarrativeEvidenceText -Narrative $cleanedLebanonStory
+Assert-NotMatches -Text $cleanedText -Pattern "Zelensky|Putin|Ukraine" -Message "Invalid Ukraine evidence remained in cleaned Lebanon story."
+$cleanedOutletNames = @(
+  foreach ($row in @(Get-ObjectValue -Object $cleanedLebanonStory -Name "outlet_framing")) {
+    Get-ObjectValue -Object $row -Name "outlet"
+  }
+) -join "; "
+Assert-NotMatches -Text $cleanedOutletNames -Pattern "France24" -Message "Invalid France24 outlet framing survived cleanup."
+
+$canonicalFixture = [pscustomobject][ordered]@{
+  narrative = "Israel-Hezbollah Ceasefire Breakdown Raises Lebanon Escalation Risk"
+  original_narrative_name = "Iran-US ceasefire and nuclear diplomacy"
+  canonical_story_name = "Iran-US ceasefire and nuclear diplomacy"
+  display_title = "Israel-Hezbollah Ceasefire Breakdown Raises Lebanon Escalation Risk"
+  validated_records_count = 3
+  source_count = 3
+  source_group_count = 2
+  confidence = "High"
+  importance = "Very High"
+  contamination_rate = 0
+  shared_entities = @("Israel", "Hezbollah", "Lebanon")
+  supporting_articles = @(
+    [pscustomobject][ordered]@{ headline = "Hezbollah rejects ceasefire as Israeli strikes kill 4"; source = "AP News"; excerpt = "Hezbollah and Israel traded ceasefire accusations in Lebanon." }
+  )
+  source_group_framing = @(
+    [pscustomobject][ordered]@{ source_group = "wire_institutional"; represented_count = 1; dominant_frames = @("Military", "Diplomatic") }
+  )
+}
+$canonicalAnalysis = [pscustomobject][ordered]@{
+  top_story_narratives = @($canonicalFixture)
+  validated_stories = @($canonicalFixture)
+  other_notable_developments = @()
+  rejected_stories = @()
+  narrative_integrity = [pscustomobject][ordered]@{ story_rows = @(); emerging_signals = @() }
+}
+$canonicalObjects = @(New-CanonicalStoryObjects -AnalysisJson $canonicalAnalysis)
+Assert-True -Condition ($canonicalObjects.Count -eq 1) -Message "Canonical story object was not created."
+Assert-Matches -Text ([string](Get-ObjectValue -Object $canonicalObjects[0] -Name "canonical_story_name")) -Pattern "Iran-US ceasefire" -Message "Canonical story name was not preserved."
+Assert-Matches -Text ([string](Get-ObjectValue -Object $canonicalObjects[0] -Name "display_title")) -Pattern "Israel-Hezbollah" -Message "Display title did not preserve improved story name."
+
+$canonicalAnalysis | Add-Member -NotePropertyName "canonical_stories" -NotePropertyValue @($canonicalObjects) -Force
+$topicProfiles = @(New-TopicProfiles -AnalysisJson $canonicalAnalysis)
+Assert-True -Condition ($topicProfiles.Count -eq 1) -Message "Topic profile was not generated from canonical stories."
+Assert-Matches -Text ([string](Get-ObjectValue -Object $topicProfiles[0] -Name "evidence_strength")) -Pattern "Strong" -Message "Topic profile evidence strength was not calculated."
+
+$emergingAnalysis = [pscustomobject][ordered]@{
+  validated_stories = @($story, $canonicalFixture)
+  top_story_narratives = @($story, $canonicalFixture)
+  emerging_signals = @(
+    [pscustomobject][ordered]@{
+      title = "Fed Beige Book shows steady employment and higher inflation"
+      source = "Bloomberg"
+      category = "Consumer Economy / Monetary Policy"
+      candidate_group = "Consumer Economy / Monetary Policy"
+      why_it_may_matter = "Monetary policy signals may affect market expectations."
+      needed_for_promotion = "Needs corroboration from another financial source."
+      status = "Single-Source Monitored Signal"
+    }
+  )
+}
+$emergingMarkdown = Insert-EmergingSignalsMarkdown -Markdown "# 1. Executive Summary`n`nBody`n`n# 2. Top Stories Today`n`n## Story 1: A`n`n## Story 2: B`n`n# 3. Cross-Source Framing & Narrative Analysis`n`nBody" -AnalysisJson $emergingAnalysis
+Assert-Matches -Text $emergingMarkdown -Pattern "(?im)^#\s*Emerging Signals\b" -Message "Emerging Signals section was not inserted when multiple top stories exist."
+
+$promotionAnalysis = [pscustomobject][ordered]@{
+  validated_stories = @($story)
+  other_notable_developments = @()
+  emerging_signals = @($emergingAnalysis.emerging_signals)
+  narrative_candidates = @(
+    [pscustomobject][ordered]@{ "Candidate Narrative" = "Consumer Economy / Monetary Policy"; Status = "Promoted to Emerging Signal"; Articles = 1; Sources = "Bloomberg"; "Avg Score" = 31; "Promotion Score" = 62 }
+  )
+  narrative_integrity = [pscustomobject][ordered]@{ emerging_signals = @($emergingAnalysis.emerging_signals) }
+}
+$promotionCheck = New-CandidatePromotionConsistencyCheck -AnalysisJson $promotionAnalysis -FinalMarkdown $emergingMarkdown
+Assert-True -Condition ([bool](Get-ObjectValue -Object $promotionCheck -Name "validation_passed")) -Message "Visible promoted emerging signal failed promotion consistency check."
+
+$correctionAnalysis = [pscustomobject][ordered]@{ ai_ready_records = @($wisconsinJudge, $lebanonAttack) }
+$correctionRows = @(Get-ClassificationCorrectionRows -AnalysisJson $correctionAnalysis)
+Assert-True -Condition ($correctionRows.Count -ge 2) -Message "Classification corrections debug rows were not generated."
 
 Write-Host "PowerShell report quality regressions passed."

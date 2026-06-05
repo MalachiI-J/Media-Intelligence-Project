@@ -1317,6 +1317,114 @@ function Get-RecordFrameTerms {
   return @($frames.ToArray() | Where-Object { $_ } | Select-Object -Unique)
 }
 
+function Get-StoryEntityMatchPattern {
+  param([AllowNull()][string] $Entity)
+
+  if ([string]::IsNullOrWhiteSpace($Entity)) { return "" }
+  $entityText = ([string]$Entity).Trim()
+  $entityLower = $entityText.ToLowerInvariant()
+
+  switch -Regex ($entityLower) {
+    "^united states$" { return "(?i)\b(united states|u\.s\.|america|american)\b" }
+    "^israel$" { return "(?i)\b(israel|israeli)\b" }
+    "^iran$" { return "(?i)\b(iran|iranian)\b" }
+    "^lebanon$" { return "(?i)\b(lebanon|lebanese|beirut)\b" }
+    "^ukraine$" { return "(?i)\b(ukraine|ukrainian|kyiv|zelensky)\b" }
+    "^russia$" { return "(?i)\b(russia|russian|moscow|putin)\b" }
+    "^gaza$" { return "(?i)\b(gaza|rafah|palestinian|palestinians)\b" }
+    "^kuwait$" { return "(?i)\b(kuwait|kuwaiti)\b" }
+    "^hungary$" { return "(?i)\b(hungary|hungarian|orban|magyar)\b" }
+    "^colombia$" { return "(?i)\b(colombia|colombian)\b" }
+    "^china$" { return "(?i)\b(china|chinese|beijing)\b" }
+    "^financial times$" { return "" }
+    "^associated press$" { return "" }
+    "^ap news$" { return "" }
+    "^nbc news$" { return "" }
+    "^cnn$" { return "" }
+    "^fox news$" { return "" }
+  }
+
+  $parts = @(
+    foreach ($part in @([regex]::Split($entityText, "[^A-Za-z0-9]+"))) {
+      $clean = ([string]$part).Trim()
+      if ($clean.Length -gt 0) { [regex]::Escape($clean) }
+    }
+  )
+  if ($parts.Count -eq 0) { return "" }
+  return "(?i)\b$($parts -join '\s+')\b"
+}
+
+function Get-StoryEntityTerms {
+  param([AllowNull()][object] $Narrative)
+
+  return @(
+    foreach ($entity in @(Get-ObjectValue -Object $Narrative -Name "shared_entities")) {
+      $entityText = ([string]$entity).Trim()
+      if ($entityText.Length -lt 3) { continue }
+      if (Test-MetadataEntityName -Entity $entityText) { continue }
+      $pattern = Get-StoryEntityMatchPattern -Entity $entityText
+      if ([string]::IsNullOrWhiteSpace($pattern)) { continue }
+      [pscustomobject][ordered]@{
+        entity = $entityText
+        key = $entityText.ToLowerInvariant()
+        pattern = $pattern
+      }
+    }
+  )
+}
+
+function Get-StoryAnchorEntityTerms {
+  param([AllowNull()][object] $Narrative)
+
+  $titleParts = New-Object System.Collections.Generic.List[string]
+  foreach ($name in @("display_title", "narrative", "name", "topic")) {
+    $value = Get-ObjectValue -Object $Narrative -Name $name
+    if ($value) { $titleParts.Add([string]$value) }
+  }
+  $titleText = ($titleParts.ToArray() -join " ")
+  if ([string]::IsNullOrWhiteSpace($titleText)) { return @() }
+
+  $knownEntities = @(
+    "United States", "Israel", "Iran", "Lebanon", "Hezbollah", "Ukraine", "Russia",
+    "Gaza", "Kuwait", "Hungary", "Colombia", "China", "France", "Germany",
+    "United Kingdom", "Saudi Arabia", "Qatar", "Turkey", "Syria", "Iraq",
+    "Hamas", "NATO", "OPEC", "European Union", "United Nations"
+  )
+
+  return @(
+    foreach ($entityText in @($knownEntities)) {
+      $pattern = Get-StoryEntityMatchPattern -Entity $entityText
+      if ([string]::IsNullOrWhiteSpace($pattern)) { continue }
+      if ($titleText -match $pattern) {
+        [pscustomobject][ordered]@{
+          entity = $entityText
+          key = $entityText.ToLowerInvariant()
+          pattern = $pattern
+        }
+      }
+    }
+  ) | Group-Object key | ForEach-Object { $_.Group | Select-Object -First 1 }
+}
+
+function Get-MatchedStoryEntityTerms {
+  param(
+    [AllowNull()][object] $Narrative,
+    [AllowNull()][string] $Text,
+    [AllowNull()][object[]] $EntityTerms = $null
+  )
+
+  $textValue = if ($Text) { [string]$Text } else { "" }
+  $terms = if ($null -ne $EntityTerms) { @($EntityTerms) } else { @(Get-StoryEntityTerms -Narrative $Narrative) }
+  return @(
+    foreach ($entityTerm in @($terms)) {
+      $pattern = [string](Get-ObjectValue -Object $entityTerm -Name "pattern")
+      if ($pattern -and $textValue -match $pattern) {
+        [string](Get-ObjectValue -Object $entityTerm -Name "key")
+      }
+    }
+  ) | Select-Object -Unique
+}
+
 function Test-MetadataEntityName {
   param([AllowNull()][string] $Entity)
 
@@ -1480,11 +1588,22 @@ function Resolve-ClassificationConfidence {
       $excluded = $true
     }
   }
-  elseif ($bestCandidate -and (Get-NormalizedClassificationLabel -Category ([string]$bestCandidate.category)) -ne $assignedKey -and [double]$bestCandidate.confidence -ge 75 -and ([double]$bestCandidate.confidence - [double]$assignedConfidence) -ge 12) {
+  elseif ($bestCandidate -and
+    (Get-NormalizedClassificationLabel -Category ([string]$bestCandidate.category)) -ne $assignedKey -and
+    [double]$bestCandidate.confidence -ge 75 -and
+    (
+      ([double]$bestCandidate.confidence - [double]$assignedConfidence) -ge 10 -or
+      (([double]$bestCandidate.confidence - [double]$assignedConfidence) -ge 8 -and [bool]$bestCandidate.required_terms_found)
+    )) {
     $finalCategory = [string]$bestCandidate.category
     $finalConfidence = [double]$bestCandidate.confidence
     $decision = "Corrected to alternate category"
-    $reason = "Alternate category confidence was materially higher than the assigned category."
+    $reason = if (([double]$bestCandidate.confidence - [double]$assignedConfidence) -ge 10) {
+      "Alternate category exceeded assigned confidence by $([Math]::Round(([double]$bestCandidate.confidence - [double]$assignedConfidence), 1))."
+    }
+    else {
+      "Alternate category exceeded assigned confidence by $([Math]::Round(([double]$bestCandidate.confidence - [double]$assignedConfidence), 1)) and matched required terms."
+    }
   }
 
   return [pscustomobject][ordered]@{
@@ -1529,6 +1648,257 @@ function Get-CategoryValidationResult {
   }
 }
 
+function Get-CanonicalStoryName {
+  param([AllowNull()][object] $Story)
+
+  foreach ($name in @("canonical_story_name", "original_narrative_name", "original_name", "cluster_name")) {
+    $value = Get-ObjectValue -Object $Story -Name $name
+    if ($value -and -not [string]::IsNullOrWhiteSpace([string]$value)) {
+      return [string]$value
+    }
+  }
+
+  return Get-NarrativeTitle -Narrative $Story
+}
+
+function Get-DisplayStoryTitle {
+  param([AllowNull()][object] $Story)
+
+  $value = Get-ObjectValue -Object $Story -Name "display_title"
+  if ($value -and -not [string]::IsNullOrWhiteSpace([string]$value)) {
+    return [string]$value
+  }
+
+  return Get-NarrativeTitle -Narrative $Story
+}
+
+function Get-StoryId {
+  param([AllowNull()][string] $CanonicalName)
+
+  if ([string]::IsNullOrWhiteSpace($CanonicalName)) { return "" }
+  $key = ([regex]::Replace($CanonicalName.ToLowerInvariant(), "[^a-z0-9]+", "-")).Trim("-")
+  if (-not $key) { return "" }
+  return "story-$key"
+}
+
+function Get-StoryDominantFrameList {
+  param([AllowNull()][object] $Story)
+
+  $frames = New-Object System.Collections.Generic.List[string]
+  foreach ($group in @(Get-ObjectValue -Object $Story -Name "source_group_framing")) {
+    foreach ($frame in @(Get-ObjectValue -Object $group -Name "dominant_frames")) {
+      if ($frame) { $frames.Add([string]$frame) }
+    }
+  }
+  foreach ($frame in @(Get-ObjectValue -Object $Story -Name "frames")) {
+    if ($frame) { $frames.Add([string]$frame) }
+  }
+
+  return @($frames.ToArray() | Where-Object { $_ } | Select-Object -Unique -First 6)
+}
+
+function Get-StoryEntityBuckets {
+  param([AllowNull()][object] $Story)
+
+  $countryNames = @("Iran", "Israel", "Lebanon", "Kuwait", "Gaza", "Ukraine", "Russia", "United States", "Hungary", "Colombia", "China", "Mexico", "France", "Germany", "United Kingdom", "Saudi Arabia", "Qatar", "Turkey", "India", "Pakistan", "Syria", "Iraq", "Albania", "Argentina")
+  $organizationPattern = "(?i)\b(hezbollah|hamas|nato|un\b|united nations|eu\b|european union|opec|fed|federal reserve|cia|pentagon|doj|supreme court|senate|congress|parliament|guardian|reuters|associated press|ap news|cnn|nbc|cnbc|bloomberg)\b"
+  $entities = @(
+    foreach ($entity in @(Get-ObjectValue -Object $Story -Name "shared_entities")) {
+      $text = ([string]$entity).Trim()
+      if ([string]::IsNullOrWhiteSpace($text)) { continue }
+      if (Test-MetadataEntityName -Entity $text) { continue }
+      $text
+    }
+  ) | Select-Object -Unique
+
+  $evidence = Get-NarrativeEvidenceText -Narrative $Story
+  $countries = @(
+    foreach ($country in $countryNames) {
+      if (($entities -contains $country) -or ($evidence -match "(?i)\b$([regex]::Escape($country))\b")) { $country }
+    }
+  ) | Select-Object -Unique -First 6
+
+  $organizations = @(
+    foreach ($entity in $entities) {
+      if ($entity -match $organizationPattern) { $entity }
+    }
+    foreach ($match in @([regex]::Matches($evidence, $organizationPattern))) {
+      if ($match.Value) { [string]$match.Value }
+    }
+  ) | Select-Object -Unique -First 6
+
+  return [pscustomobject][ordered]@{
+    entities = @($entities | Select-Object -First 8)
+    countries = @($countries)
+    organizations = @($organizations)
+  }
+}
+
+function Get-StoryEvidenceStrength {
+  param(
+    [int] $ValidatedRecordsCount,
+    [int] $SourceGroupCount
+  )
+
+  if ($ValidatedRecordsCount -ge 3 -or $SourceGroupCount -ge 2) { return "Strong" }
+  if ($ValidatedRecordsCount -ge 2) { return "Moderate" }
+  if ($ValidatedRecordsCount -ge 1) { return "Thin" }
+  return "Insufficient"
+}
+
+function Add-CanonicalStoryMetadata {
+  param(
+    [AllowNull()][object] $Story,
+    [string] $CanonicalName = "",
+    [string] $DisplayTitle = ""
+  )
+
+  if ($null -eq $Story) { return $Story }
+  if ([string]::IsNullOrWhiteSpace($DisplayTitle)) { $DisplayTitle = Get-NarrativeTitle -Narrative $Story }
+  if ([string]::IsNullOrWhiteSpace($CanonicalName)) { $CanonicalName = Get-CanonicalStoryName -Story $Story }
+  if ([string]::IsNullOrWhiteSpace($CanonicalName)) { $CanonicalName = $DisplayTitle }
+  $storyId = Get-StoryId -CanonicalName $CanonicalName
+
+  $Story | Add-Member -NotePropertyName "story_id" -NotePropertyValue $storyId -Force
+  $Story | Add-Member -NotePropertyName "canonical_story_name" -NotePropertyValue $CanonicalName -Force
+  $Story | Add-Member -NotePropertyName "display_title" -NotePropertyValue $DisplayTitle -Force
+  return $Story
+}
+
+function New-CanonicalStoryObjects {
+  param(
+    [AllowNull()][object] $AnalysisJson,
+    [object[]] $ArticleDispositionRows = @()
+  )
+
+  $summary = Get-ObjectValue -Object $AnalysisJson -Name "narrative_integrity"
+  if ($null -eq $summary) { $summary = Get-NarrativeIntegritySummary -AnalysisJson $AnalysisJson }
+  $storyRows = @(Get-ObjectValue -Object $summary -Name "story_rows")
+  $rows = New-Object System.Collections.Generic.List[object]
+  $seen = @{}
+
+  $collections = @(
+    [pscustomobject]@{ Name = "top_story_narratives"; Type = "Top Story" },
+    [pscustomobject]@{ Name = "other_notable_developments"; Type = "Other Notable Development" },
+    [pscustomobject]@{ Name = "rejected_stories"; Type = "Rejected Story" }
+  )
+
+  foreach ($collectionInfo in $collections) {
+    foreach ($story in @(Get-ObjectValue -Object $AnalysisJson -Name $collectionInfo.Name)) {
+      $displayTitle = Get-DisplayStoryTitle -Story $story
+      if ([string]::IsNullOrWhiteSpace($displayTitle)) { continue }
+      $canonicalName = Get-CanonicalStoryName -Story $story
+      if ([string]::IsNullOrWhiteSpace($canonicalName)) { $canonicalName = $displayTitle }
+      $storyId = Get-StoryId -CanonicalName $canonicalName
+      if (-not $storyId) { continue }
+      if ($seen.ContainsKey($storyId)) { continue }
+      $seen[$storyId] = $true
+
+      $matchingRows = @($storyRows | Where-Object {
+          $_.story -eq $canonicalName -or
+          $_.story -eq $displayTitle -or
+          (Get-NormalizedRecordTitleKey -Title ([string]$_.story)) -eq (Get-NormalizedRecordTitleKey -Title $canonicalName) -or
+          (Get-NormalizedRecordTitleKey -Title ([string]$_.story)) -eq (Get-NormalizedRecordTitleKey -Title $displayTitle)
+        } | Select-Object -First 1)
+      $row = if ($matchingRows.Count -gt 0) { $matchingRows[0] } else { $null }
+      $validatedRecordsCount = if ($row) { [int](Get-ObjectNumber -Object $row -Names @("validated_records_count")) } else { [int](Get-ObjectNumber -Object $story -Names @("validated_records_count", "record_count", "records_count")) }
+      $sourceCount = if ($row) { [int](Get-ObjectNumber -Object $row -Names @("source_count")) } else { [int](Get-ObjectNumber -Object $story -Names @("source_count")) }
+      $sourceGroupCount = if ($row) { [int](Get-ObjectNumber -Object $row -Names @("source_group_count")) } else { [int](Get-ObjectNumber -Object $story -Names @("source_group_count")) }
+      $entityBuckets = Get-StoryEntityBuckets -Story $story
+      $status = if ($row) { [string](Get-ObjectValue -Object $row -Name "status") } elseif ($collectionInfo.Type -eq "Top Story") { "Valid Top Story" } elseif ($collectionInfo.Type -eq "Rejected Story") { "Rejected" } else { "Other Notable Development" }
+      $included = ($collectionInfo.Type -ne "Rejected Story" -and $status -notmatch "(?i)^Rejected")
+
+      $rows.Add([pscustomobject][ordered]@{
+          story_id = $storyId
+          canonical_story_name = $canonicalName
+          display_title = $displayTitle
+          story_type = $collectionInfo.Type
+          status = $status
+          validated_records = @(Get-ObjectValue -Object $story -Name "supporting_articles")
+          validated_records_count = $validatedRecordsCount
+          source_count = $sourceCount
+          source_group_count = $sourceGroupCount
+          confidence = if ($row) { Get-ObjectValue -Object $row -Name "cluster_confidence" } else { Get-ObjectValue -Object $story -Name "confidence" }
+          importance = Get-ObjectValue -Object $story -Name "importance"
+          dominant_entities = @($entityBuckets.entities)
+          dominant_countries = @($entityBuckets.countries)
+          dominant_organizations = @($entityBuckets.organizations)
+          dominant_frames = @(Get-StoryDominantFrameList -Story $story)
+          contamination_rate = if ($row) { Get-ObjectValue -Object $row -Name "contamination_rate" } else { Get-ObjectValue -Object $story -Name "contamination_rate" }
+          included_in_report = [bool]$included
+          included_in_dashboard = $true
+          included_in_ollama = [bool]($collectionInfo.Type -eq "Top Story" -and $included)
+          included_in_topic_intelligence = [bool]$included
+        })
+    }
+  }
+
+  return @($rows.ToArray())
+}
+
+function New-TopicProfiles {
+  param([AllowNull()][object] $AnalysisJson)
+
+  $canonicalStories = @((Get-ObjectValue -Object $AnalysisJson -Name "canonical_stories") | Where-Object { $null -ne $_ })
+  if ($canonicalStories.Count -eq 0) {
+    $canonicalStories = @(New-CanonicalStoryObjects -AnalysisJson $AnalysisJson)
+  }
+  $rows = New-Object System.Collections.Generic.List[object]
+  foreach ($story in @($canonicalStories | Where-Object { [bool](Get-ObjectValue -Object $_ -Name "included_in_topic_intelligence") })) {
+    $recordCount = [int](Get-ObjectNumber -Object $story -Names @("validated_records_count"))
+    $sourceGroupCount = [int](Get-ObjectNumber -Object $story -Names @("source_group_count"))
+    $presence = if ($recordCount -ge 5 -or $sourceGroupCount -ge 4) { "Very High" } elseif ($recordCount -ge 3 -or $sourceGroupCount -ge 2) { "High" } elseif ($recordCount -ge 2) { "Moderate" } else { "Low" }
+    $momentum = if ($recordCount -ge 3 -or $sourceGroupCount -ge 2) { "Rising" } elseif ($recordCount -ge 1) { "Monitoring" } else { "Not assessed" }
+    $evidenceStrength = Get-StoryEvidenceStrength -ValidatedRecordsCount $recordCount -SourceGroupCount $sourceGroupCount
+
+    $rows.Add([pscustomobject][ordered]@{
+        topic = Get-ObjectValue -Object $story -Name "display_title"
+        canonical_story_name = Get-ObjectValue -Object $story -Name "canonical_story_name"
+        story_id = Get-ObjectValue -Object $story -Name "story_id"
+        presence = $presence
+        momentum = $momentum
+        primary_entities = @(Get-ObjectValue -Object $story -Name "dominant_entities")
+        countries = @(Get-ObjectValue -Object $story -Name "dominant_countries")
+        organizations = @(Get-ObjectValue -Object $story -Name "dominant_organizations")
+        dominant_frames = @(Get-ObjectValue -Object $story -Name "dominant_frames")
+        evidence_strength = $evidenceStrength
+        notes = "Validated topic/entity lane from retained narrative records."
+      })
+  }
+  return @($rows.ToArray())
+}
+
+function Get-ClassificationCorrectionRows {
+  param([AllowNull()][object] $AnalysisJson)
+
+  $rows = New-Object System.Collections.Generic.List[object]
+  foreach ($record in @(Get-ObjectValue -Object $AnalysisJson -Name "ai_ready_records")) {
+    $classification = Resolve-ClassificationConfidence -Record $record
+    $originalCategory = [string](Get-ObjectValue -Object $classification -Name "assigned_category")
+    $finalCategory = [string](Get-ObjectValue -Object $classification -Name "final_category")
+    $originalConfidence = [double](Get-ObjectNumber -Object $classification -Names @("assigned_confidence"))
+    $alternateCategory = [string](Get-ObjectValue -Object $classification -Name "alternate_category_1")
+    $alternateConfidence = [double](Get-ObjectNumber -Object $classification -Names @("alternate_confidence_1"))
+    $finalConfidence = [double](Get-ObjectNumber -Object $classification -Names @("final_confidence"))
+    $correctionApplied = ((Get-NormalizedClassificationLabel -Category $originalCategory) -ne (Get-NormalizedClassificationLabel -Category $finalCategory)) -or
+      ([string](Get-ObjectValue -Object $classification -Name "final_decision") -match "(?i)corrected")
+    if (-not $correctionApplied) { continue }
+    $rows.Add([pscustomobject][ordered]@{
+        article_title = Get-ObjectValue -Object $classification -Name "article_title"
+        source = Get-ObjectValue -Object $classification -Name "source"
+        original_category = $originalCategory
+        original_confidence = [Math]::Round($originalConfidence, 1)
+        alternate_category = $alternateCategory
+        alternate_confidence = [Math]::Round($alternateConfidence, 1)
+        final_category = $finalCategory
+        final_confidence = [Math]::Round($finalConfidence, 1)
+        correction_applied = [bool]$correctionApplied
+        correction_reason = Get-ObjectValue -Object $classification -Name "reason"
+      })
+  }
+  return @($rows.ToArray())
+}
+
 function Find-AiReadyRecordByTitle {
   param(
     [AllowNull()][object[]] $AiReadyRecords,
@@ -1570,15 +1940,26 @@ function Get-SupportingArticleValidation {
     }
   ) | Select-Object -Unique
 
+  $anchorEntityTerms = @(Get-StoryAnchorEntityTerms -Narrative $Narrative)
+  $storyEntityTerms = @(
+    if (@($anchorEntityTerms).Count -gt 0) {
+      foreach ($term in @($anchorEntityTerms)) { $term }
+    }
+    else {
+      foreach ($term in @(Get-StoryEntityTerms -Narrative $Narrative)) { $term }
+    }
+  )
+  $matchedEntityTerms = @(Get-MatchedStoryEntityTerms -Narrative $Narrative -Text $supportText -EntityTerms $storyEntityTerms)
+
   $matchedFrames = @()
   if ($MatchedRecord) { $matchedFrames = @(Get-RecordFrameTerms -Record $MatchedRecord) }
-  $categoryConfidence = if ($MatchedRecord) { Get-ObjectNumber -Object $MatchedRecord -Names @("article_category_confidence", "category_confidence") } else { 0.0 }
-  $category = if ($MatchedRecord) { [string](Get-ObjectValue -Object $MatchedRecord -Name "article_category") } else { "" }
   $excluded = if ($MatchedRecord) { [bool](Get-ObjectValue -Object $MatchedRecord -Name "exclude_from_narrative") } else { $false }
   $clusterRejectReason = if ($MatchedRecord) { [string](Get-ObjectValue -Object $MatchedRecord -Name "cluster_reject_reason") } else { "" }
   $semanticSimilarity = if ($MatchedRecord) { Get-ObjectNumber -Object $MatchedRecord -Names @("semantic_similarity", "cluster_confidence") } else { 0.0 }
   $boilerplate = Get-CleanEvidenceExcerpt -Title $title -Description $description -ArticleText $articleText -Excerpt ([string]$excerpt) -MaxChars 360
   $categoryValidation = if ($MatchedRecord) { Get-CategoryValidationResult -Record $MatchedRecord } else { $null }
+  $categoryConfidence = if ($categoryValidation) { Get-ObjectNumber -Object $categoryValidation -Names @("category_confidence") } elseif ($MatchedRecord) { Get-ObjectNumber -Object $MatchedRecord -Names @("article_category_confidence", "category_confidence") } else { 0.0 }
+  $category = if ($categoryValidation) { [string](Get-ObjectValue -Object $categoryValidation -Name "final_category") } elseif ($MatchedRecord) { [string](Get-ObjectValue -Object $MatchedRecord -Name "article_category") } else { "" }
 
   $validated = $true
   $reason = "Matched story evidence."
@@ -1595,6 +1976,10 @@ function Get-SupportingArticleValidation {
     $reason = "Boilerplate remained after cleanup."
   }
   elseif ($storyTerms.Count -gt 0 -and @($matchedTerms).Count -eq 0 -and $semanticSimilarity -lt 0.50) {
+    $validated = $false
+    $reason = "Entity/topic mismatch"
+  }
+  elseif (@($storyEntityTerms).Count -gt 0 -and @($matchedEntityTerms).Count -eq 0) {
     $validated = $false
     $reason = "Entity/topic mismatch"
   }
@@ -1615,7 +2000,7 @@ function Get-SupportingArticleValidation {
   return [pscustomobject][ordered]@{
     title = $title
     source = Get-RecordDisplaySource -Record $Support
-    matched_entities = @($matchedTerms)
+    matched_entities = @(@($matchedEntityTerms) + @($matchedTerms) | Select-Object -Unique)
     matched_topics = @($matchedTerms)
     matched_frames = @($matchedFrames)
     semantic_similarity = $semanticSimilarity
@@ -1632,6 +2017,248 @@ function Get-SupportingArticleValidation {
     cleaned_excerpt_length = [int]$boilerplate.cleaned_excerpt_length
     final_action = [string]$boilerplate.final_action
   }
+}
+
+function Get-InternalSourceGroupKey {
+  param([AllowNull()][string] $Source)
+
+  if ([string]::IsNullOrWhiteSpace($Source)) { return "other" }
+  if ($Source -match "(?i)^(AP News|AP|Reuters)$") { return "wire_institutional" }
+  if ($Source -match "(?i)^(CNN|NBC News|NBC)$") { return "us_mainstream" }
+  if ($Source -match "(?i)^Fox") { return "security_political" }
+  if ($Source -match "(?i)^(BBC News|BBC|France24|France 24|The Guardian|Guardian|Deutsche Welle|DW)$") { return "international_governance" }
+  if ($Source -match "(?i)^Al Jazeera") { return "regional_humanitarian" }
+  if ($Source -match "(?i)^(CNBC|Bloomberg|Financial Times|Wall Street Journal|WSJ|Yahoo Finance)$") { return "financial_market" }
+  if ($Source -match "(?i)^(Politico|Axios)$") { return "policy_signal" }
+  return "other"
+}
+
+function Get-SourceGroupAliases {
+  param([AllowNull()][string] $SourceGroup)
+
+  $group = if ($SourceGroup) { ([string]$SourceGroup).Trim().ToLowerInvariant() } else { "" }
+  switch ($group) {
+    "wire_institutional" { return @("wire_institutional", "ap/reuters") }
+    "ap/reuters" { return @("wire_institutional", "ap/reuters") }
+    "us_mainstream" { return @("us_mainstream", "cnn/nbc") }
+    "cnn/nbc" { return @("us_mainstream", "cnn/nbc") }
+    "security_political" { return @("security_political", "fox") }
+    "fox" { return @("security_political", "fox") }
+    "international_governance" { return @("international_governance", "bbc/france24/guardian") }
+    "bbc/france24/guardian" { return @("international_governance", "bbc/france24/guardian") }
+    "regional_humanitarian" { return @("regional_humanitarian", "al jazeera") }
+    "al jazeera" { return @("regional_humanitarian", "al jazeera") }
+    "financial_market" { return @("financial_market", "cnbc/bloomberg/ft/wsj") }
+    "cnbc/bloomberg/ft/wsj" { return @("financial_market", "cnbc/bloomberg/ft/wsj") }
+    "policy_signal" { return @("policy_signal", "politico/axios") }
+    "politico/axios" { return @("policy_signal", "politico/axios") }
+    default { return @($group) }
+  }
+}
+
+function Test-HeadlineMatchesCleanSupport {
+  param(
+    [AllowNull()][string] $Headline,
+    [AllowNull()][object[]] $CleanSupporting
+  )
+
+  $headlineKey = Get-NormalizedRecordTitleKey -Title $Headline
+  if (-not $headlineKey) { return $false }
+  foreach ($support in @($CleanSupporting)) {
+    $supportKey = Get-NormalizedRecordTitleKey -Title (Get-RecordDisplayTitle -Record $support)
+    if ($supportKey -and ($supportKey -eq $headlineKey -or $supportKey.Contains($headlineKey) -or $headlineKey.Contains($supportKey))) {
+      return $true
+    }
+  }
+  return $false
+}
+
+function Update-StoryFieldsFromCleanSupporting {
+  param(
+    [AllowNull()][object] $Story,
+    [AllowNull()][object[]] $CleanSupporting,
+    [AllowNull()][object[]] $AiReadyRecords
+  )
+
+  if ($null -eq $Story) { return $Story }
+  $supports = @($CleanSupporting | Where-Object { $null -ne $_ })
+  if ($supports.Count -eq 0) {
+    $Story | Add-Member -NotePropertyName "source_group_framing" -NotePropertyValue @() -Force
+    $Story | Add-Member -NotePropertyName "outlet_framing" -NotePropertyValue @() -Force
+    $Story | Add-Member -NotePropertyName "framing_intensity" -NotePropertyValue ([pscustomobject][ordered]@{}) -Force
+    $Story | Add-Member -NotePropertyName "exact_coverage_counts" -NotePropertyValue ([pscustomobject][ordered]@{}) -Force
+    $Story | Add-Member -NotePropertyName "coverage_density" -NotePropertyValue @() -Force
+    return $Story
+  }
+
+  $sourceCounts = [ordered]@{}
+  $groupCounts = @{}
+  $frameCounts = [ordered]@{}
+  foreach ($support in @($supports)) {
+    $source = Get-RecordDisplaySource -Record $support
+    if ([string]::IsNullOrWhiteSpace($source)) { $source = "Unknown" }
+    $matched = Find-AiReadyRecordByTitle -AiReadyRecords $AiReadyRecords -Title (Get-RecordDisplayTitle -Record $support)
+    $accessStatus = if ($matched) { [string](Get-ObjectValue -Object $matched -Name "access_status") } else { [string](Get-ObjectValue -Object $support -Name "access_status") }
+    $weight = if ($matched) { Get-RecordContentWeightNumber -Record $matched } else { Get-RecordContentWeightNumber -Record $support }
+    if (-not $sourceCounts.Contains($source)) {
+      $sourceCounts[$source] = [pscustomobject][ordered]@{ total = 0; full_text = 0; metadata_only = 0; weighted_score = 0.0 }
+    }
+    $sourceCounts[$source].total = [int]$sourceCounts[$source].total + 1
+    if ($accessStatus -match "(?i)metadata") {
+      $sourceCounts[$source].metadata_only = [int]$sourceCounts[$source].metadata_only + 1
+    }
+    else {
+      $sourceCounts[$source].full_text = [int]$sourceCounts[$source].full_text + 1
+    }
+    $sourceCounts[$source].weighted_score = [Math]::Round(([double]$sourceCounts[$source].weighted_score + [double]$weight), 2)
+
+    $sourceGroup = if ($matched) { [string](Get-ObjectValue -Object $matched -Name "source_group") } else { [string](Get-ObjectValue -Object $support -Name "source_group") }
+    if ([string]::IsNullOrWhiteSpace($sourceGroup)) { $sourceGroup = Get-InternalSourceGroupKey -Source $source }
+    $sourceGroupKey = ([string]$sourceGroup).Trim().ToLowerInvariant()
+    if (-not $groupCounts.ContainsKey($sourceGroupKey)) { $groupCounts[$sourceGroupKey] = 0 }
+    $groupCounts[$sourceGroupKey] = [int]$groupCounts[$sourceGroupKey] + 1
+
+    foreach ($frame in @(if ($matched) { Get-RecordFrameTerms -Record $matched } else { Get-RecordFrameTerms -Record $support })) {
+      $frameText = [string]$frame
+      if ([string]::IsNullOrWhiteSpace($frameText)) { continue }
+      if (-not $frameCounts.Contains($frameText)) { $frameCounts[$frameText] = 0 }
+      $frameCounts[$frameText] = [int]$frameCounts[$frameText] + 1
+    }
+  }
+
+  $exactCounts = [pscustomobject]$sourceCounts
+  $Story | Add-Member -NotePropertyName "exact_coverage_counts" -NotePropertyValue $exactCounts -Force
+  $Story | Add-Member -NotePropertyName "coverage_density" -NotePropertyValue @($exactCounts) -Force
+  $Story | Add-Member -NotePropertyName "framing_intensity" -NotePropertyValue ([pscustomobject]$frameCounts) -Force
+
+  $cleanGroups = @(
+    foreach ($group in @(Get-ObjectValue -Object $Story -Name "source_group_framing")) {
+      $groupName = [string](Get-ObjectValue -Object $group -Name "source_group")
+      if ([string]::IsNullOrWhiteSpace($groupName)) { continue }
+      $aliases = @(Get-SourceGroupAliases -SourceGroup $groupName)
+      $matchingCount = 0
+      foreach ($alias in @($aliases)) {
+        if ($groupCounts.ContainsKey($alias)) { $matchingCount += [int]$groupCounts[$alias] }
+      }
+      $examples = @(
+        foreach ($headline in @(Get-ObjectValue -Object $group -Name "example_headlines")) {
+          if (Test-HeadlineMatchesCleanSupport -Headline ([string]$headline) -CleanSupporting $supports) { [string]$headline }
+        }
+      ) | Select-Object -Unique -First 3
+      if ($matchingCount -le 0 -and @($examples).Count -eq 0) { continue }
+      $group | Add-Member -NotePropertyName "represented_count" -NotePropertyValue ([int][Math]::Max($matchingCount, @($examples).Count)) -Force
+      $group | Add-Member -NotePropertyName "example_headlines" -NotePropertyValue @($examples) -Force
+      $group
+    }
+  )
+  $Story | Add-Member -NotePropertyName "source_group_framing" -NotePropertyValue @($cleanGroups) -Force
+
+  $cleanOutletRows = @(
+    foreach ($row in @(Get-ObjectValue -Object $Story -Name "outlet_framing")) {
+      $outlet = [string](Get-ObjectValue -Object $row -Name "outlet")
+      if ([string]::IsNullOrWhiteSpace($outlet)) { continue }
+      $sourceMatchCount = @($supports | Where-Object { (Get-RecordDisplaySource -Record $_) -match "(?i)^$([regex]::Escape($outlet))$" }).Count
+      $examples = @(
+        foreach ($headline in @(Get-ObjectValue -Object $row -Name "example_headlines")) {
+          if (Test-HeadlineMatchesCleanSupport -Headline ([string]$headline) -CleanSupporting $supports) { [string]$headline }
+        }
+      ) | Select-Object -Unique -First 3
+      if ($sourceMatchCount -le 0 -and @($examples).Count -eq 0) { continue }
+      $row | Add-Member -NotePropertyName "example_headlines" -NotePropertyValue @($examples) -Force
+      $row
+    }
+  )
+  $Story | Add-Member -NotePropertyName "outlet_framing" -NotePropertyValue @($cleanOutletRows) -Force
+  return $Story
+}
+
+function Repair-StoryEvidenceForCurrentTitle {
+  param(
+    [AllowNull()][object] $Story,
+    [AllowNull()][object[]] $AiReadyRecords
+  )
+
+  if ($null -eq $Story) { return $Story }
+  $anchorTerms = @(Get-StoryAnchorEntityTerms -Narrative $Story)
+  if ($anchorTerms.Count -eq 0) { return $Story }
+
+  $supports = @(Get-ObjectValue -Object $Story -Name "supporting_articles")
+  if ($supports.Count -eq 0) { return $Story }
+
+  $validatedSupporting = New-Object System.Collections.Generic.List[object]
+  $cleanEvidenceText = New-Object System.Text.StringBuilder
+  foreach ($support in @($supports)) {
+    $supportTitle = Get-RecordDisplayTitle -Record $support
+    $matchedRecord = Find-AiReadyRecordByTitle -AiReadyRecords $AiReadyRecords -Title $supportTitle
+    $validation = Get-SupportingArticleValidation -Narrative $Story -Support $support -MatchedRecord $matchedRecord
+    if (-not [bool](Get-ObjectValue -Object $validation -Name "validated")) { continue }
+
+    $cleanExcerpt = [string](Get-ObjectValue -Object $validation -Name "cleaned_excerpt")
+    if ([string]::IsNullOrWhiteSpace($cleanExcerpt)) {
+      $cleanExcerpt = [string](Get-ObjectValue -Object $support -Name "excerpt")
+    }
+    if ([string]::IsNullOrWhiteSpace($cleanExcerpt)) { continue }
+
+    $support | Add-Member -NotePropertyName "excerpt" -NotePropertyValue $cleanExcerpt -Force
+    $validatedSupporting.Add($support)
+    [void]$cleanEvidenceText.Append(" ")
+    [void]$cleanEvidenceText.Append($supportTitle)
+    [void]$cleanEvidenceText.Append(" ")
+    [void]$cleanEvidenceText.Append($cleanExcerpt)
+  }
+
+  $cleanSupports = @($validatedSupporting.ToArray())
+  $Story | Add-Member -NotePropertyName "supporting_articles" -NotePropertyValue @($cleanSupports) -Force
+  $activeRecordCount = $cleanSupports.Count
+  $Story | Add-Member -NotePropertyName "record_count" -NotePropertyValue $activeRecordCount -Force
+  $Story | Add-Member -NotePropertyName "records_count" -NotePropertyValue $activeRecordCount -Force
+  $Story | Add-Member -NotePropertyName "validated_records_count" -NotePropertyValue $activeRecordCount -Force
+  if ($activeRecordCount -eq 0) {
+    Update-StoryFieldsFromCleanSupporting -Story $Story -CleanSupporting @() -AiReadyRecords $AiReadyRecords | Out-Null
+    $Story | Add-Member -NotePropertyName "shared_facts" -NotePropertyValue @() -Force
+    $Story | Add-Member -NotePropertyName "shared_entities" -NotePropertyValue @() -Force
+    return $Story
+  }
+
+  $sourceCount = @($cleanSupports | ForEach-Object { Get-RecordDisplaySource -Record $_ } | Where-Object { $_ } | Select-Object -Unique).Count
+  $sourceGroups = @(
+    foreach ($support in @($cleanSupports)) {
+      $matchedRecord = Find-AiReadyRecordByTitle -AiReadyRecords $AiReadyRecords -Title (Get-RecordDisplayTitle -Record $support)
+      $group = if ($matchedRecord) { [string](Get-ObjectValue -Object $matchedRecord -Name "source_group") } else { [string](Get-ObjectValue -Object $support -Name "source_group") }
+      if ([string]::IsNullOrWhiteSpace($group)) { $group = Get-InternalSourceGroupKey -Source (Get-RecordDisplaySource -Record $support) }
+      if ($group) { $group }
+    }
+  ) | Select-Object -Unique
+  $Story | Add-Member -NotePropertyName "source_count" -NotePropertyValue $sourceCount -Force
+  $Story | Add-Member -NotePropertyName "source_group_count" -NotePropertyValue @($sourceGroups).Count -Force
+
+  $cleanSharedFacts = @(
+    foreach ($support in @($cleanSupports)) {
+      $headline = Get-ObjectValue -Object $support -Name "headline"
+      if ($headline) { [string]$headline }
+    }
+  ) | Select-Object -Unique
+  $Story | Add-Member -NotePropertyName "shared_facts" -NotePropertyValue @($cleanSharedFacts) -Force
+
+  $cleanEvidenceString = $cleanEvidenceText.ToString()
+  $cleanSharedEntities = @(
+    foreach ($term in @($anchorTerms)) {
+      $entity = [string](Get-ObjectValue -Object $term -Name "entity")
+      $pattern = [string](Get-ObjectValue -Object $term -Name "pattern")
+      if ($entity -and $pattern -and $cleanEvidenceString -match $pattern) { $entity }
+    }
+    foreach ($entity in @(Get-ObjectValue -Object $Story -Name "shared_entities")) {
+      $entityText = [string]$entity
+      if ([string]::IsNullOrWhiteSpace($entityText)) { continue }
+      if (Test-MetadataEntityName -Entity $entityText) { continue }
+      $pattern = Get-StoryEntityMatchPattern -Entity $entityText
+      if ($pattern -and $cleanEvidenceString -match $pattern) { $entityText }
+    }
+  ) | Select-Object -Unique
+  $Story | Add-Member -NotePropertyName "shared_entities" -NotePropertyValue @($cleanSharedEntities) -Force
+
+  Update-StoryFieldsFromCleanSupporting -Story $Story -CleanSupporting @($cleanSupports) -AiReadyRecords $AiReadyRecords | Out-Null
+  return $Story
 }
 
 function Get-NarrativeIntegritySummary {
@@ -1683,6 +2310,19 @@ function Get-NarrativeIntegritySummary {
       $key = Get-NormalizedRecordTitleKey -Title ([string]$valid.title)
       if ($key) { [void]$validatedTitles.Add($key) }
     }
+    $validSources = @(
+      foreach ($valid in @($validEvidence)) {
+        $source = [string](Get-ObjectValue -Object $valid -Name "source")
+        if (-not [string]::IsNullOrWhiteSpace($source)) { $source }
+      }
+    ) | Select-Object -Unique
+    if (@($validSources).Count -gt 0) {
+      $sourceGroups = @(
+        foreach ($source in @($validSources)) {
+          Get-InternalSourceGroupKey -Source $source
+        }
+      ) | Select-Object -Unique
+    }
 
     $validatedRecords = $validEvidence.Count
     $recordsCount = [int][Math]::Max([double]$supporting.Count, [double]$coverage.total)
@@ -1692,12 +2332,7 @@ function Get-NarrativeIntegritySummary {
     if ($recordsCount -lt $supporting.Count) { $recordsCount = $supporting.Count }
     $rejectedRecords = [Math]::Max(0, $recordsCount - $validatedRecords)
     $contaminationRate = if ($recordsCount -gt 0) { [Math]::Round(($rejectedRecords / [double]$recordsCount) * 100, 1) } else { 100.0 }
-    $sources = @(
-      foreach ($support in @($supporting)) {
-        $source = Get-RecordDisplaySource -Record $support
-        if ($source) { $source }
-      }
-    ) | Select-Object -Unique
+    $sources = @($validSources)
     if (@($sources).Count -eq 0 -and $coverage.source_count -gt 0) {
       $sources = @(1..([int]$coverage.source_count) | ForEach-Object { "source$_" })
     }
@@ -1861,6 +2496,7 @@ function Set-NarrativeIntegrityFields {
   $validTopNames = @($storyRows | Where-Object { $_.is_top_story -and [bool]$_.validated -and $_.status -eq "Valid Top Story" } | Select-Object -ExpandProperty story)
   $invalidNames = @($storyRows | Where-Object { -not [bool]$_.validated } | Select-Object -ExpandProperty story)
   $originalTopStories = @(Get-ObjectValue -Object $AnalysisJson -Name "top_story_narratives")
+  $aiReadyRecords = @(Get-ObjectValue -Object $AnalysisJson -Name "ai_ready_records")
 
   foreach ($collectionName in @("top_story_narratives", "narrative_superclusters")) {
     $collection = @(Get-ObjectValue -Object $AnalysisJson -Name $collectionName)
@@ -1932,12 +2568,22 @@ function Set-NarrativeIntegrityFields {
             }
           ) | Select-Object -Unique
           $story | Add-Member -NotePropertyName "shared_entities" -NotePropertyValue @($cleanSharedEntities) -Force
+          Update-StoryFieldsFromCleanSupporting -Story $story -CleanSupporting @($cleanSupporting.ToArray()) -AiReadyRecords $aiReadyRecords | Out-Null
 
           $improvedName = Get-ImprovedNarrativeTitle -Narrative $story
           if ($improvedName -and $improvedName -ne $name) {
             $story | Add-Member -NotePropertyName "original_narrative_name" -NotePropertyValue $name -Force
             $story | Add-Member -NotePropertyName "narrative" -NotePropertyValue $improvedName -Force
             $story | Add-Member -NotePropertyName "name" -NotePropertyValue $improvedName -Force
+          }
+          else {
+            $improvedName = $name
+          }
+
+          Add-CanonicalStoryMetadata -Story $story -CanonicalName $name -DisplayTitle $improvedName | Out-Null
+          Repair-StoryEvidenceForCurrentTitle -Story $story -AiReadyRecords $aiReadyRecords | Out-Null
+          if ([int](Get-ObjectNumber -Object $story -Names @("validated_records_count", "record_count", "records_count")) -le 0) {
+            continue
           }
 
           $filtered.Add($story)
@@ -2016,7 +2662,11 @@ function Set-NarrativeIntegrityFields {
             $entityText
           }
         ) | Select-Object -Unique
-        if (@($cleanEntities).Count -eq 0) { continue }
+        if (@($cleanEntities).Count -eq 0) {
+          $topicRow | Add-Member -NotePropertyName "key_entities" -NotePropertyValue @() -Force
+          $topicRow
+          continue
+        }
         $topicRow | Add-Member -NotePropertyName "key_entities" -NotePropertyValue @($cleanEntities) -Force
         $topicRow
       }
@@ -2074,6 +2724,10 @@ function Set-NarrativeIntegrityFields {
   $AnalysisJson | Add-Member -NotePropertyName "validated_stories" -NotePropertyValue @($validatedStories) -Force
   $AnalysisJson | Add-Member -NotePropertyName "rejected_stories" -NotePropertyValue @($rejectedStories) -Force
   $AnalysisJson | Add-Member -NotePropertyName "emerging_signals" -NotePropertyValue @(Get-ObjectValue -Object $summary -Name "emerging_signals") -Force
+  $canonicalStories = @(New-CanonicalStoryObjects -AnalysisJson $AnalysisJson)
+  $AnalysisJson | Add-Member -NotePropertyName "canonical_stories" -NotePropertyValue @($canonicalStories) -Force
+  $topicProfiles = @(New-TopicProfiles -AnalysisJson $AnalysisJson)
+  $AnalysisJson | Add-Member -NotePropertyName "topic_profiles" -NotePropertyValue @($topicProfiles) -Force
   $AnalysisJson | Add-Member -NotePropertyName "top_story_count" -NotePropertyValue (@(Get-ObjectValue -Object $AnalysisJson -Name "top_story_narratives").Count) -Force
   $AnalysisJson | Add-Member -NotePropertyName "other_notable_count" -NotePropertyValue (@(Get-ObjectValue -Object $AnalysisJson -Name "other_notable_developments").Count) -Force
 
@@ -2228,10 +2882,16 @@ function New-ReportQualityScore {
   $preAiRan = ($preAiSummary -and [bool](Get-ObjectValue -Object $preAiSummary -Name "ran_successfully"))
 
   $boilerplatePattern = "(?i)boilerplate|cookie|subscribe|newsletter|author|reporter|editor|fox news channel offers|enable javascript|senior white house correspondent|asia digital editor"
-  $boilerplateRows = @($qualityRows | Where-Object { "$($_.reject_reason) $($_.negative_signals) $($_.title)" -match $boilerplatePattern })
-  $aiReadyBoilerplate = @($aiReadyRecords | Where-Object { "$($_.title) $($_.excerpt) $($_.description)" -match $boilerplatePattern })
+  $boilerplateRows = @($qualityRows | Where-Object {
+      "$((Get-ObjectValue -Object $_ -Name 'reject_reason')) $((Get-ObjectValue -Object $_ -Name 'negative_signals')) $((Get-ObjectValue -Object $_ -Name 'title'))" -match $boilerplatePattern
+    })
+  $aiReadyBoilerplate = @($aiReadyRecords | Where-Object {
+      "$((Get-ObjectValue -Object $_ -Name 'title')) $((Get-ObjectValue -Object $_ -Name 'excerpt')) $((Get-ObjectValue -Object $_ -Name 'description'))" -match $boilerplatePattern
+    })
   $lowValuePattern = "(?i)sports|entertainment|celebrity|lifestyle|travel|food|music|film|tv|viral|human-interest|art auction|spelling bee"
-  $lowValueAiReady = @($aiReadyRecords | Where-Object { "$($_.title) $($_.article_category) $($_.topic) $($_.excerpt)" -match $lowValuePattern })
+  $lowValueAiReady = @($aiReadyRecords | Where-Object {
+      "$((Get-ObjectValue -Object $_ -Name 'title')) $((Get-ObjectValue -Object $_ -Name 'article_category')) $((Get-ObjectValue -Object $_ -Name 'topic')) $((Get-ObjectValue -Object $_ -Name 'excerpt'))" -match $lowValuePattern
+    })
   $classificationConfidenceRows = @(
     foreach ($record in @($aiReadyRecords)) {
       Resolve-ClassificationConfidence -Record $record
@@ -2333,20 +2993,44 @@ function New-ReportQualityScore {
   $emergingRows = @($articleDispositionRows | Where-Object { $_.final_decision -eq "Used in Emerging Signal" })
   $orphanMonitoringRows = @($articleDispositionRows | Where-Object { $_.final_decision -eq "Orphan Candidate" })
   $promotedCandidates = @($narrativeCandidateRows | Where-Object { $_.Status -match "Promoted" })
+  $promotionConsistency = Get-ObjectValue -Object $AnalysisJson -Name "candidate_promotion_consistency"
+  $promotionConsistencyPassed = if ($promotionConsistency) { [bool](Get-ObjectValue -Object $promotionConsistency -Name "validation_passed") } else { $true }
+  $weakPromotedCandidates = @($promotedCandidates | Where-Object { [double](Get-ObjectNumber -Object $_ -Names @("Avg Score")) -lt 30 -or [double](Get-ObjectNumber -Object $_ -Names @("Articles")) -lt 2 })
   $narrativePromotionScore = if ($articleDispositionRows.Count -eq 0) {
     0.0
   }
-  elseif ($promotedCandidates.Count -gt 0 -and $goodOrphanRows.Count -le 2) {
+  elseif (-not $promotionConsistencyPassed) {
+    50.0
+  }
+  elseif ($promotedCandidates.Count -gt 0 -and $weakPromotedCandidates.Count -eq 0) {
     100.0
   }
-  elseif ($emergingRows.Count -gt 0 -or $promotedCandidates.Count -gt 0) {
-    70.0
+  elseif ($promotedCandidates.Count -gt 0) {
+    80.0
   }
-  elseif ($goodOrphanRows.Count -gt 0) {
-    30.0
+  elseif ($narrativeCandidateRows.Count -gt 0) {
+    20.0
   }
   else {
     80.0
+  }
+  $narrativePromotionScoreReason = if ($articleDispositionRows.Count -eq 0) {
+    "No article dispositions were available, so promotion logic could not be evaluated."
+  }
+  elseif (-not $promotionConsistencyPassed) {
+    "Some promoted candidates were missing from final output."
+  }
+  elseif ($promotedCandidates.Count -gt 0 -and $weakPromotedCandidates.Count -eq 0) {
+    "All promoted candidates were visible in the final output."
+  }
+  elseif ($promotedCandidates.Count -gt 0) {
+    "Promoted candidates were visible, but at least one lane remained thin."
+  }
+  elseif ($narrativeCandidateRows.Count -gt 0) {
+    "Candidate engine created lanes, but none met promotion visibility rules."
+  }
+  else {
+    "No candidate-promotion pressure detected."
   }
 
   $possibleTruncation = if ($FinalReportStats) { [bool](Get-ObjectValue -Object $FinalReportStats -Name "possible_truncation") } else { $false }
@@ -2383,7 +3067,7 @@ function New-ReportQualityScore {
     [pscustomobject][ordered]@{ Component = "Topic Validation"; Score = [Math]::Round($topicValidationScore, 1); Status = Get-ScoreStatus $topicValidationScore; Detail = "Topic/entity validation pass rate: $topicValidationScore%." },
     [pscustomobject][ordered]@{ Component = "Historical Baseline Strength"; Score = [Math]::Round($historicalBaselineScore, 1); Status = Get-ScoreStatus $historicalBaselineScore; Detail = "$($historicalRows.Count) source baseline rows available." },
     [pscustomobject][ordered]@{ Component = "Article Disposition Clarity"; Score = [Math]::Round($articleDispositionClarityScore, 1); Status = Get-ScoreStatus $articleDispositionClarityScore; Detail = "$($dispositionRowsWithDecision.Count) of $($articleDispositionRows.Count) article(s) have final decisions and reasons." },
-    [pscustomobject][ordered]@{ Component = "Narrative Promotion"; Score = [Math]::Round($narrativePromotionScore, 1); Status = Get-ScoreStatus $narrativePromotionScore; Detail = "$($narrativeCandidateRows.Count) candidate narrative lane(s); $($promotedCandidates.Count) promoted; $($goodOrphanRows.Count) strong orphan(s) still monitoring." }
+    [pscustomobject][ordered]@{ Component = "Narrative Promotion"; Score = [Math]::Round($narrativePromotionScore, 1); Status = Get-ScoreStatus $narrativePromotionScore; Detail = "$narrativePromotionScoreReason $($narrativeCandidateRows.Count) candidate narrative lane(s); $($promotedCandidates.Count) promoted; $($goodOrphanRows.Count) strong orphan(s) still monitoring." }
   )
 
   $weights = @{
@@ -2477,6 +3161,7 @@ function New-ReportQualityScore {
       article_disposition_count = $articleDispositionRows.Count
       candidate_narrative_count = $narrativeCandidateRows.Count
       candidate_narratives_promoted = $promotedCandidates.Count
+      narrative_promotion_score_reason = $narrativePromotionScoreReason
       total_validated_top_records = $totalValidatedTopRecords
       max_top_story_source_group_count = $maxTopStorySourceGroupCount
       classification_confidence_average = $classificationConfidenceAverage
@@ -2534,6 +3219,25 @@ function New-QualityDashboardHtml {
   $integrityRows = @(Get-ObjectValue -Object $narrativeIntegrity -Name "story_rows")
   $historicalBehavior = Get-ObjectValue -Object $AnalysisJson -Name "historical_source_behavior"
   $historicalRows = @(Get-ObjectValue -Object $historicalBehavior -Name "comparisons")
+  $articleDispositionRows = @((Get-ObjectValue -Object $AnalysisJson -Name "article_dispositions") | Where-Object { $null -ne $_ })
+  if ($articleDispositionRows.Count -eq 0) {
+    $articleDispositionRows = @(Get-ArticleDispositionRows -AnalysisJson $AnalysisJson -QualityDebugCsvPath $QualityDebugCsvPath)
+  }
+  $narrativeCandidateRows = @((Get-ObjectValue -Object $AnalysisJson -Name "narrative_candidates") | Where-Object { $null -ne $_ })
+  if ($narrativeCandidateRows.Count -eq 0) {
+    $narrativeCandidateRows = @(Get-NarrativeCandidateRows -DispositionRows $articleDispositionRows)
+  }
+  $canonicalStories = @((Get-ObjectValue -Object $AnalysisJson -Name "canonical_stories") | Where-Object { $null -ne $_ })
+  if ($canonicalStories.Count -eq 0) { $canonicalStories = @(New-CanonicalStoryObjects -AnalysisJson $AnalysisJson -ArticleDispositionRows $articleDispositionRows) }
+  $classificationCorrectionRows = @((Get-ObjectValue -Object $AnalysisJson -Name "classification_corrections") | Where-Object { $null -ne $_ })
+  if ($classificationCorrectionRows.Count -eq 0) { $classificationCorrectionRows = @(Get-ClassificationCorrectionRows -AnalysisJson $AnalysisJson) }
+  $candidatePromotionConsistency = Get-ObjectValue -Object $AnalysisJson -Name "candidate_promotion_consistency"
+  $promotionConsistencyRows = @(
+    [pscustomobject][ordered]@{ Metric = "Promoted Top Stories"; Expected = Get-ObjectValue -Object $candidatePromotionConsistency -Name "promoted_top_story_count"; Actual = Get-ObjectValue -Object $candidatePromotionConsistency -Name "actual_top_story_promoted_count" },
+    [pscustomobject][ordered]@{ Metric = "Promoted Emerging Signals"; Expected = Get-ObjectValue -Object $candidatePromotionConsistency -Name "promoted_emerging_signal_count"; Actual = Get-ObjectValue -Object $candidatePromotionConsistency -Name "actual_emerging_signal_count" },
+    [pscustomobject][ordered]@{ Metric = "Promoted Other Notable"; Expected = Get-ObjectValue -Object $candidatePromotionConsistency -Name "promoted_other_notable_count"; Actual = Get-ObjectValue -Object $candidatePromotionConsistency -Name "actual_other_notable_count" },
+    [pscustomobject][ordered]@{ Metric = "Validation Passed"; Expected = "True"; Actual = if ($candidatePromotionConsistency) { [string](Get-ObjectValue -Object $candidatePromotionConsistency -Name "validation_passed") } else { "Unavailable" } }
+  )
 
   $recordsLoaded = if ($preAiSummary) { [int](Get-ObjectNumber -Object $preAiSummary -Names @("records_loaded")) } else { 0 }
   if ($recordsLoaded -eq 0 -and $sourceCoverage.Count -gt 0) {
@@ -2682,19 +3386,37 @@ function New-QualityDashboardHtml {
   )
 
   $storyRows = @(
-    foreach ($row in @($integrityRows)) {
+    foreach ($row in @($canonicalStories)) {
       [pscustomobject][ordered]@{
-        Story = Get-ObjectValue -Object $row -Name "story"
-        Records = Format-DashboardNumber (Get-ObjectValue -Object $row -Name "records_count")
+        "Canonical Story" = Get-ObjectValue -Object $row -Name "canonical_story_name"
+        "Display Title" = Get-ObjectValue -Object $row -Name "display_title"
+        Records = Format-DashboardNumber (Get-ObjectValue -Object $row -Name "validated_records_count")
         "Validated Records" = Format-DashboardNumber (Get-ObjectValue -Object $row -Name "validated_records_count")
         Sources = Format-DashboardNumber (Get-ObjectValue -Object $row -Name "source_count")
         "Source Groups" = Format-DashboardNumber (Get-ObjectValue -Object $row -Name "source_group_count")
-        Confidence = Get-ObjectValue -Object $row -Name "cluster_confidence"
+        Confidence = Get-ObjectValue -Object $row -Name "confidence"
         "Contamination Rate" = "$(Format-DashboardNumber (Get-ObjectValue -Object $row -Name "contamination_rate"))%"
         Status = Get-ObjectValue -Object $row -Name "status"
       }
     }
   )
+  if ($storyRows.Count -eq 0) {
+    $storyRows = @(
+      foreach ($row in @($integrityRows)) {
+        [pscustomobject][ordered]@{
+          "Canonical Story" = Get-ObjectValue -Object $row -Name "story"
+          "Display Title" = Get-ObjectValue -Object $row -Name "story"
+          Records = Format-DashboardNumber (Get-ObjectValue -Object $row -Name "records_count")
+          "Validated Records" = Format-DashboardNumber (Get-ObjectValue -Object $row -Name "validated_records_count")
+          Sources = Format-DashboardNumber (Get-ObjectValue -Object $row -Name "source_count")
+          "Source Groups" = Format-DashboardNumber (Get-ObjectValue -Object $row -Name "source_group_count")
+          Confidence = Get-ObjectValue -Object $row -Name "cluster_confidence"
+          "Contamination Rate" = "$(Format-DashboardNumber (Get-ObjectValue -Object $row -Name "contamination_rate"))%"
+          Status = Get-ObjectValue -Object $row -Name "status"
+        }
+      }
+    )
+  }
 
   $contaminationRows = @(Get-ObjectValue -Object $narrativeIntegrity -Name "contamination_rows")
   $orphanRows = @(Get-ObjectValue -Object $narrativeIntegrity -Name "orphan_articles" | Select-Object -First 12)
@@ -2743,6 +3465,18 @@ function New-QualityDashboardHtml {
         "Alternate Category" = Get-ObjectValue -Object $classification -Name "alternate_category_1"
         "Alternate Confidence" = Format-DashboardNumber (Get-ObjectValue -Object $classification -Name "alternate_confidence_1")
         "Final Decision" = "$(Get-ObjectValue -Object $classification -Name "final_category") - $(Get-ObjectValue -Object $classification -Name "final_decision")"
+      }
+    }
+  )
+  $classificationCorrectionDashboardRows = @(
+    foreach ($row in @($classificationCorrectionRows | Select-Object -First 40)) {
+      [pscustomobject][ordered]@{
+        Article = Get-ObjectValue -Object $row -Name "article_title"
+        "Original Category" = Get-ObjectValue -Object $row -Name "original_category"
+        "Original Confidence" = Format-DashboardNumber (Get-ObjectValue -Object $row -Name "original_confidence")
+        "Final Category" = Get-ObjectValue -Object $row -Name "final_category"
+        "Final Confidence" = Format-DashboardNumber (Get-ObjectValue -Object $row -Name "final_confidence")
+        Reason = Get-ObjectValue -Object $row -Name "correction_reason"
       }
     }
   )
@@ -2825,7 +3559,7 @@ function New-QualityDashboardHtml {
       <section class="metrics">
         $($narrativeCardHtml -join "`n")
       </section>
-      $(New-DashboardTable -Headers @("Story", "Records", "Validated Records", "Sources", "Source Groups", "Confidence", "Contamination Rate", "Status") -Rows $storyRows)
+      $(New-DashboardTable -Headers @("Canonical Story", "Display Title", "Records", "Validated Records", "Sources", "Source Groups", "Confidence", "Contamination Rate", "Status") -Rows $storyRows)
       <h2>Cluster Contamination</h2>
       $(New-DashboardTable -Headers @("Story", "Total Cluster Articles", "Valid Articles", "Rejected Articles", "Contamination Rate", "Action") -Rows $contaminationRows)
       <h2>Emerging Signals</h2>
@@ -2843,11 +3577,15 @@ function New-QualityDashboardHtml {
     <section>
       <h2>Narrative Candidates</h2>
       $(New-DashboardTable -Headers @("Candidate Narrative", "Articles", "Sources", "Avg Score", "Promotion Score", "Status", "Reason") -Rows $narrativeCandidateRows)
+      <h2>Promotion Consistency</h2>
+      $(New-DashboardTable -Headers @("Metric", "Expected", "Actual") -Rows $promotionConsistencyRows)
     </section>
 
     <section>
       <h2>Classification Confidence</h2>
       $(New-DashboardTable -Headers @("Article", "Assigned Category", "Confidence", "Alternate Category", "Alternate Confidence", "Final Decision") -Rows $classificationRows)
+      <h2>Classification Corrections</h2>
+      $(New-DashboardTable -Headers @("Article", "Original Category", "Original Confidence", "Final Category", "Final Confidence", "Reason") -Rows $classificationCorrectionDashboardRows)
     </section>
 
     <section>
@@ -2876,7 +3614,7 @@ function New-QualityDashboardHtml {
     <section class="grid two">
       <div>
         <h2>Validated Top Stories</h2>
-        $(New-DashboardTable -Headers @("Story", "Records", "Validated Records", "Sources", "Source Groups", "Confidence", "Contamination Rate", "Status") -Rows @($storyRows | Where-Object { $_.Status -eq "Valid Top Story" }))
+        $(New-DashboardTable -Headers @("Canonical Story", "Display Title", "Records", "Validated Records", "Sources", "Source Groups", "Confidence", "Contamination Rate", "Status") -Rows @($storyRows | Where-Object { $_.Status -eq "Valid Top Story" }))
       </div>
       <div>
         <h2>Other Notable Developments</h2>
@@ -4424,11 +5162,27 @@ function New-ProgrammaticTablesMarkdown {
   $lines.Add("")
   $lines.Add("## Topic Intelligence")
   $lines.Add("")
-  $lines.Add("| Topic | Presence | Momentum | Primary Entities | Countries | Organizations | Dominant Frames | Notes |")
-  $lines.Add("| --- | --- | --- | --- | --- | --- | --- | --- |")
-  $topicRows = @(Get-ObjectValue -Object $AnalysisJson -Name "topic_intelligence")
-  if ($topicRows.Count -eq 0) {
-    $lines.Add("| No topic-intelligence data | Low | Not assessed | - | - | - | - | Structured analyzer did not produce topic rows |")
+  $lines.Add("| Topic | Presence | Momentum | Primary Entities | Countries | Organizations | Dominant Frames | Evidence Strength | Notes |")
+  $lines.Add("| --- | --- | --- | --- | --- | --- | --- | --- | --- |")
+  $topicProfiles = @((Get-ObjectValue -Object $AnalysisJson -Name "topic_profiles") | Where-Object { $null -ne $_ })
+  $topicRows = @((Get-ObjectValue -Object $AnalysisJson -Name "topic_intelligence") | Where-Object { $null -ne $_ })
+  if ($topicProfiles.Count -gt 0) {
+    foreach ($item in @($topicProfiles | Select-Object -First 10)) {
+      $topic = Get-ObjectValue -Object $item -Name "topic"
+      $presence = Get-ObjectValue -Object $item -Name "presence"
+      $momentum = Get-ObjectValue -Object $item -Name "momentum"
+      $primaryEntities = @((Get-ObjectValue -Object $item -Name "primary_entities") | Where-Object { $_ -and -not (Test-MetadataEntityName -Entity ([string]$_)) } | Select-Object -Unique -First 5)
+      $countries = @((Get-ObjectValue -Object $item -Name "countries") | Where-Object { $_ } | Select-Object -Unique -First 5)
+      $organizations = @((Get-ObjectValue -Object $item -Name "organizations") | Where-Object { $_ -and -not (Test-MetadataEntityName -Entity ([string]$_)) } | Select-Object -Unique -First 5)
+      $frames = @((Get-ObjectValue -Object $item -Name "dominant_frames") | Where-Object { $_ } | Select-Object -Unique -First 4)
+      $evidenceStrength = Get-ObjectValue -Object $item -Name "evidence_strength"
+      $notes = Get-ObjectValue -Object $item -Name "notes"
+      if (-not $notes) { $notes = "Validated topic/entity lane from retained narrative records." }
+      $lines.Add("| $(ConvertTo-MarkdownCell $topic) | $(ConvertTo-MarkdownCell $presence) | $(ConvertTo-MarkdownCell $momentum) | $(ConvertTo-MarkdownCell (@($primaryEntities) -join ', ')) | $(ConvertTo-MarkdownCell (@($countries) -join ', ')) | $(ConvertTo-MarkdownCell (@($organizations) -join ', ')) | $(ConvertTo-MarkdownCell (@($frames) -join ', ')) | $(ConvertTo-MarkdownCell $evidenceStrength) | $(ConvertTo-MarkdownCell $notes) |")
+    }
+  }
+  elseif ($topicRows.Count -eq 0) {
+    $lines.Add("| No topic-intelligence data | Low | Not assessed | - | - | - | Insufficient | Structured analyzer did not produce topic rows |")
   }
   else {
     $entityCategoryMap = @{}
@@ -4483,7 +5237,8 @@ function New-ProgrammaticTablesMarkdown {
       }
       $notes = Get-ObjectValue -Object $item -Name "notes"
       if (-not $notes) { $notes = "Validated topic/entity lane from retained narratives." }
-      $lines.Add("| $(ConvertTo-MarkdownCell $topic) | $(ConvertTo-MarkdownCell $presence) | $(ConvertTo-MarkdownCell $momentum) | $(ConvertTo-MarkdownCell (@($validEntities | Select-Object -First 5) -join ', ')) | $(ConvertTo-MarkdownCell (@($countries) -join ', ')) | $(ConvertTo-MarkdownCell (@($organizations) -join ', ')) | $(ConvertTo-MarkdownCell (@($frames) -join ', ')) | $(ConvertTo-MarkdownCell $notes) |")
+      $evidenceStrength = "Moderate"
+      $lines.Add("| $(ConvertTo-MarkdownCell $topic) | $(ConvertTo-MarkdownCell $presence) | $(ConvertTo-MarkdownCell $momentum) | $(ConvertTo-MarkdownCell (@($validEntities | Select-Object -First 5) -join ', ')) | $(ConvertTo-MarkdownCell (@($countries) -join ', ')) | $(ConvertTo-MarkdownCell (@($organizations) -join ', ')) | $(ConvertTo-MarkdownCell (@($frames) -join ', ')) | $(ConvertTo-MarkdownCell $evidenceStrength) | $(ConvertTo-MarkdownCell $notes) |")
     }
   }
 
@@ -5110,6 +5865,16 @@ function Write-ClassificationConfidenceDebug {
   @($rows) | Export-Csv -LiteralPath $Path -NoTypeInformation -Encoding UTF8
 }
 
+function Write-ClassificationCorrectionsDebug {
+  param(
+    [object] $AnalysisJson,
+    [string] $Path
+  )
+
+  $rows = @(Get-ClassificationCorrectionRows -AnalysisJson $AnalysisJson)
+  @($rows) | Export-Csv -LiteralPath $Path -NoTypeInformation -Encoding UTF8
+}
+
 function Write-NarrativeTitleDebug {
   param(
     [object] $AnalysisJson,
@@ -5504,8 +6269,7 @@ function New-FallbackExecutiveSummaryMarkdown {
 function New-FallbackTopStoriesMarkdown {
   param([AllowNull()][object] $AnalysisJson)
 
-  $stories = @(Get-ObjectValue -Object $AnalysisJson -Name "validated_stories")
-  if ($stories.Count -eq 0) { $stories = @(Get-ObjectValue -Object $AnalysisJson -Name "top_story_narratives") }
+  $stories = @(Get-ObjectValue -Object $AnalysisJson -Name "top_story_narratives")
   if ($stories.Count -eq 0) {
     return "No validated top stories passed the evidence-integrity gates."
   }
@@ -5578,6 +6342,87 @@ function New-FallbackTopStoriesMarkdown {
   return ($blocks.ToArray() -join "`n`n")
 }
 
+function Get-ValidatedStoryBulletLines {
+  param([AllowNull()][object] $Story)
+
+  $facts = @(
+    foreach ($fact in @(Get-ObjectValue -Object $Story -Name "shared_facts")) {
+      if ($fact) { [string]$fact }
+    }
+  )
+  if ($facts.Count -eq 0) {
+    $facts = @(
+      foreach ($support in @(Get-ObjectValue -Object $Story -Name "supporting_articles")) {
+        $headline = Get-ObjectValue -Object $support -Name "headline"
+        if ($headline) { [string]$headline }
+      }
+    )
+  }
+  $bulletLines = @(
+    foreach ($fact in @($facts | Select-Object -Unique -First 4)) {
+      "- $fact"
+    }
+  )
+  if ($bulletLines.Count -eq 0) { $bulletLines = @("- Validated source evidence was retained, but key-development text was limited.") }
+  return @($bulletLines)
+}
+
+function Repair-AiTopStoryKeyDevelopments {
+  param(
+    [AllowNull()][string] $Markdown,
+    [AllowNull()][object] $AnalysisJson
+  )
+
+  if ([string]::IsNullOrWhiteSpace($Markdown)) { return $Markdown }
+  $storyMap = @{}
+  foreach ($story in @(Get-ObjectValue -Object $AnalysisJson -Name "top_story_narratives")) {
+    $title = Get-NarrativeTitle -Narrative $story
+    $key = Get-NormalizedRecordTitleKey -Title $title
+    if ($key) { $storyMap[$key] = $story }
+  }
+  if ($storyMap.Count -eq 0) { return $Markdown }
+
+  $matches = @([regex]::Matches($Markdown, "(?im)^\s*##\s*Story\s+\d+\s*:\s*(.+?)\s*$"))
+  if ($matches.Count -eq 0) { return $Markdown }
+
+  $result = [string]$Markdown
+  for ($i = $matches.Count - 1; $i -ge 0; $i--) {
+    $match = $matches[$i]
+    $title = $match.Groups[1].Value.Trim()
+    $titleKey = Get-NormalizedRecordTitleKey -Title $title
+    $story = $null
+    foreach ($key in @($storyMap.Keys)) {
+      if ($titleKey -and ($titleKey -eq $key -or $titleKey.Contains($key) -or $key.Contains($titleKey))) {
+        $story = $storyMap[$key]
+        break
+      }
+    }
+    if ($null -eq $story) { continue }
+
+    $start = $match.Index
+    $end = $result.Length
+    if ($i + 1 -lt $matches.Count) {
+      $end = $matches[$i + 1].Index
+    }
+    else {
+      $nextSection = [regex]::Match($result.Substring($match.Index + $match.Length), "(?im)^\s*#\s*(?:Emerging Signals|3\.)")
+      if ($nextSection.Success) { $end = $match.Index + $match.Length + $nextSection.Index }
+    }
+    if ($end -le $start) { continue }
+    $block = $result.Substring($start, $end - $start)
+    $bullets = (Get-ValidatedStoryBulletLines -Story $story) -join "`n"
+    $updatedBlock = [regex]::Replace(
+      $block,
+      "(?is)(Key Developments:\s*)(.*?)(?=\r?\n\s*Why It Matters:)",
+      "`${1}$bullets`n",
+      1
+    )
+    $result = $result.Remove($start, $end - $start).Insert($start, $updatedBlock)
+  }
+
+  return [regex]::Replace($result, "\n{3,}", "`n`n").Trim()
+}
+
 function Ensure-AiBodyRequiredSections {
   param(
     [AllowNull()][string] $Markdown,
@@ -5591,10 +6436,9 @@ function Ensure-AiBodyRequiredSections {
   }
 
   $topBody = Get-MarkdownNumberedSectionBody -Markdown $text -SectionNumber "2"
-  $expectedTopCount = @(Get-ObjectValue -Object $AnalysisJson -Name "validated_stories").Count
-  if ($expectedTopCount -eq 0) { $expectedTopCount = @(Get-ObjectValue -Object $AnalysisJson -Name "top_story_narratives").Count }
+  $expectedTopCount = @(Get-ObjectValue -Object $AnalysisJson -Name "top_story_narratives").Count
   $actualTopCount = Get-TopStoryCountFromMarkdown -Markdown $text
-  if ((Get-MarkdownBodyContentLength -Body $topBody) -lt 120 -or ($expectedTopCount -gt 0 -and $actualTopCount -lt $expectedTopCount)) {
+  if ((Get-MarkdownBodyContentLength -Body $topBody) -lt 120 -or ($expectedTopCount -gt 0 -and $actualTopCount -ne $expectedTopCount)) {
     $topHeading = if ($expectedTopCount -eq 1) { "Top Story Today" } else { "Top Stories Today" }
     $text = Set-MarkdownNumberedSectionBody -Markdown $text -SectionNumber "2" -Heading $topHeading -Body (New-FallbackTopStoriesMarkdown -AnalysisJson $AnalysisJson)
   }
@@ -5645,20 +6489,17 @@ function Insert-EmergingSignalsMarkdown {
   )
 
   if ([string]::IsNullOrWhiteSpace($Markdown)) { return $Markdown }
-  if ($Markdown -match "(?im)^\s*#\s*Emerging Signals\b") { return $Markdown }
-  $topCount = @(Get-ObjectValue -Object $AnalysisJson -Name "validated_stories").Count
-  if ($topCount -eq 0) { $topCount = @(Get-ObjectValue -Object $AnalysisJson -Name "top_story_narratives").Count }
-  if ($topCount -ne 1) { return $Markdown }
+  $cleanMarkdown = [regex]::Replace([string]$Markdown, "(?ims)^\s*#\s*Emerging Signals\b.*?(?=^\s*#\s*3\.|\z)", "").Trim()
 
   $signalsMarkdown = New-EmergingSignalsMarkdown -AnalysisJson $AnalysisJson
-  if ([string]::IsNullOrWhiteSpace($signalsMarkdown)) { return $Markdown }
+  if ([string]::IsNullOrWhiteSpace($signalsMarkdown)) { return [regex]::Replace($cleanMarkdown, "\n{3,}", "`n`n").Trim() }
 
-  $sectionThree = [regex]::Match($Markdown, "(?im)^\s*#\s*3\.\s+")
+  $sectionThree = [regex]::Match($cleanMarkdown, "(?im)^\s*#\s*3\.\s+")
   if ($sectionThree.Success) {
-    return ($Markdown.Substring(0, $sectionThree.Index).TrimEnd() + "`n`n" + $signalsMarkdown.Trim() + "`n`n" + $Markdown.Substring($sectionThree.Index).TrimStart()).Trim()
+    return ($cleanMarkdown.Substring(0, $sectionThree.Index).TrimEnd() + "`n`n" + $signalsMarkdown.Trim() + "`n`n" + $cleanMarkdown.Substring($sectionThree.Index).TrimStart()).Trim()
   }
 
-  return ($Markdown.TrimEnd() + "`n`n" + $signalsMarkdown.Trim()).Trim()
+  return ($cleanMarkdown.TrimEnd() + "`n`n" + $signalsMarkdown.Trim()).Trim()
 }
 
 function Repair-AiBodyMarkdown {
@@ -5669,7 +6510,7 @@ function Repair-AiBodyMarkdown {
 
   $text = if ($AiMarkdown) { [string]$AiMarkdown } else { "" }
   $allowedStoryNames = @(
-    foreach ($story in @(Get-ObjectValue -Object $AnalysisJson -Name "validated_stories")) {
+    foreach ($story in @(Get-ObjectValue -Object $AnalysisJson -Name "top_story_narratives")) {
       $name = Get-NarrativeTitle -Narrative $story
       if ($name) { $name }
     }
@@ -5685,6 +6526,7 @@ function Repair-AiBodyMarkdown {
   $text = Remove-InvalidAiStoryBlocks -Markdown $text -AllowedStoryNames @($allowedStoryNames)
   $text = Remove-RejectedStoryReferences -Markdown $text -RejectedStoryNames @(@($rejectedStoryNames) + @($invalidAiStoryNames))
   $text = Ensure-AiBodyRequiredSections -Markdown $text -AnalysisJson $AnalysisJson
+  $text = Repair-AiTopStoryKeyDevelopments -Markdown $text -AnalysisJson $AnalysisJson
   $text = Insert-EmergingSignalsMarkdown -Markdown $text -AnalysisJson $AnalysisJson
   return $text
 }
@@ -5697,6 +6539,109 @@ function Get-TopStoryCountFromMarkdown {
   if (-not $sectionMatch.Success) { return 0 }
   $section = $sectionMatch.Groups[1].Value
   return @([regex]::Matches($section, "(?im)^\s*##\s*Story\s+\d+\s*:")).Count
+}
+
+function New-CandidatePromotionConsistencyCheck {
+  param(
+    [object] $AnalysisJson,
+    [AllowNull()][string] $FinalMarkdown
+  )
+
+  $candidates = @((Get-ObjectValue -Object $AnalysisJson -Name "narrative_candidates") | Where-Object { $null -ne $_ })
+  $validatedStories = @((Get-ObjectValue -Object $AnalysisJson -Name "validated_stories") | Where-Object { $null -ne $_ })
+  $otherNotable = @((Get-ObjectValue -Object $AnalysisJson -Name "other_notable_developments") | Where-Object { $null -ne $_ })
+  $emergingSignals = @((Get-ObjectValue -Object $AnalysisJson -Name "emerging_signals") | Where-Object { $null -ne $_ })
+  if ($emergingSignals.Count -eq 0) {
+    $summary = Get-ObjectValue -Object $AnalysisJson -Name "narrative_integrity"
+    if ($summary) { $emergingSignals = @(Get-ObjectValue -Object $summary -Name "emerging_signals") }
+  }
+
+  $actualEmergingGroups = @(
+    foreach ($signal in @($emergingSignals)) {
+      foreach ($value in @((Get-ObjectValue -Object $signal -Name "candidate_group"), (Get-ObjectValue -Object $signal -Name "category"))) {
+        if ($value) {
+          $normalized = Get-NormalizedClassificationLabel -Category ([string]$value)
+          if ($normalized) { $normalized }
+        }
+      }
+    }
+  ) | Select-Object -Unique
+  $topCandidates = @($candidates | Where-Object { [string](Get-ObjectValue -Object $_ -Name "Status") -eq "Promoted to Top Story" })
+  $emergingCandidates = @($candidates | Where-Object {
+      [string](Get-ObjectValue -Object $_ -Name "Status") -eq "Promoted to Emerging Signal" -and
+      $actualEmergingGroups -contains (Get-NormalizedClassificationLabel -Category ([string](Get-ObjectValue -Object $_ -Name "Candidate Narrative")))
+    })
+  $otherCandidates = @($candidates | Where-Object { [string](Get-ObjectValue -Object $_ -Name "Status") -eq "Promoted to Other Notable Development" })
+
+  $missing = New-Object System.Collections.Generic.List[string]
+  $visible = New-Object System.Collections.Generic.List[string]
+
+  foreach ($candidate in @($topCandidates)) {
+    $name = [string](Get-ObjectValue -Object $candidate -Name "Candidate Narrative")
+    $inState = @($validatedStories | Where-Object {
+        (Get-CanonicalStoryName -Story $_) -eq $name -or (Get-DisplayStoryTitle -Story $_) -eq $name
+      }).Count -gt 0
+    $inMarkdown = -not [string]::IsNullOrWhiteSpace($FinalMarkdown) -and $FinalMarkdown -match "(?i)$([regex]::Escape($name))"
+    if ($inState -and $inMarkdown) { $visible.Add($name) } else { $missing.Add("Promoted Top Story missing: $name") }
+  }
+
+  foreach ($candidate in @($emergingCandidates)) {
+    $name = [string](Get-ObjectValue -Object $candidate -Name "Candidate Narrative")
+    $nameKey = Get-NormalizedClassificationLabel -Category $name
+    $signalsForGroup = @($emergingSignals | Where-Object {
+        $candidateGroup = [string](Get-ObjectValue -Object $_ -Name "candidate_group")
+        $category = [string](Get-ObjectValue -Object $_ -Name "category")
+        $candidateGroup -eq $name -or
+        $category -eq $name -or
+        (Get-NormalizedClassificationLabel -Category $candidateGroup) -eq $nameKey -or
+        (Get-NormalizedClassificationLabel -Category $category) -eq $nameKey
+      })
+    $inMarkdown = -not [string]::IsNullOrWhiteSpace($FinalMarkdown) -and $FinalMarkdown -match "(?im)^\s*#\s*Emerging Signals\b"
+    if ($signalsForGroup.Count -gt 0 -and $inMarkdown) { $visible.Add($name) } else { $missing.Add("Promoted Emerging Signal missing: $name") }
+  }
+
+  foreach ($candidate in @($otherCandidates)) {
+    $name = [string](Get-ObjectValue -Object $candidate -Name "Candidate Narrative")
+    $inState = @($otherNotable | Where-Object {
+        (Get-CanonicalStoryName -Story $_) -eq $name -or (Get-DisplayStoryTitle -Story $_) -eq $name -or (Get-NarrativeTitle -Narrative $_) -eq $name
+      }).Count -gt 0
+    $inMarkdown = -not [string]::IsNullOrWhiteSpace($FinalMarkdown) -and $FinalMarkdown -match "(?i)$([regex]::Escape($name))"
+    if ($inState -and $inMarkdown) { $visible.Add($name) } else { $missing.Add("Promoted Other Notable Development missing: $name") }
+  }
+
+  $promotedTopCount = $topCandidates.Count
+  $actualTopPromotedCount = @($topCandidates | Where-Object {
+      $name = [string](Get-ObjectValue -Object $_ -Name "Candidate Narrative")
+      @($validatedStories | Where-Object { (Get-CanonicalStoryName -Story $_) -eq $name -or (Get-DisplayStoryTitle -Story $_) -eq $name }).Count -gt 0
+    }).Count
+  $promotedEmergingCount = $emergingCandidates.Count
+  $actualEmergingCount = @($emergingCandidates | Where-Object {
+      $name = [string](Get-ObjectValue -Object $_ -Name "Candidate Narrative")
+      $actualEmergingGroups -contains (Get-NormalizedClassificationLabel -Category $name)
+    }).Count
+  $promotedOtherCount = $otherCandidates.Count
+  $actualOtherCount = @($otherCandidates | Where-Object {
+      $name = [string](Get-ObjectValue -Object $_ -Name "Candidate Narrative")
+      @($otherNotable | Where-Object { (Get-CanonicalStoryName -Story $_) -eq $name -or (Get-DisplayStoryTitle -Story $_) -eq $name -or (Get-NarrativeTitle -Narrative $_) -eq $name }).Count -gt 0
+    }).Count
+
+  if ($promotedTopCount -ne $actualTopPromotedCount) { $missing.Add("promoted_top_story_count $promotedTopCount != actual_top_story_promoted_count $actualTopPromotedCount") }
+  if ($promotedEmergingCount -ne $actualEmergingCount) { $missing.Add("promoted_emerging_signal_count $promotedEmergingCount != actual_emerging_signal_count $actualEmergingCount") }
+  if ($promotedOtherCount -ne $actualOtherCount) { $missing.Add("promoted_other_notable_count $promotedOtherCount != actual_other_notable_count $actualOtherCount") }
+
+  return [pscustomobject][ordered]@{
+    promoted_candidates = @($candidates | Where-Object { [string](Get-ObjectValue -Object $_ -Name "Status") -match "^Promoted" })
+    visible_in_report = @($visible.ToArray() | Select-Object -Unique)
+    missing_from_report = @($missing.ToArray() | Select-Object -Unique)
+    promoted_top_story_count = $promotedTopCount
+    actual_top_story_promoted_count = $actualTopPromotedCount
+    promoted_emerging_signal_count = $promotedEmergingCount
+    actual_emerging_signal_count = $actualEmergingCount
+    promoted_other_notable_count = $promotedOtherCount
+    actual_other_notable_count = $actualOtherCount
+    counts_match = ($missing.Count -eq 0)
+    validation_passed = ($missing.Count -eq 0)
+  }
 }
 
 function New-PipelineConsistencyCheck {
@@ -5736,6 +6681,12 @@ function New-PipelineConsistencyCheck {
       $mismatches.Add("Candidate promoted to Top Story is missing from final report state or Markdown: $name")
     }
   }
+  $candidatePromotionConsistency = Get-ObjectValue -Object $AnalysisJson -Name "candidate_promotion_consistency"
+  if ($candidatePromotionConsistency -and -not [bool](Get-ObjectValue -Object $candidatePromotionConsistency -Name "validation_passed")) {
+    foreach ($missing in @((Get-ObjectValue -Object $candidatePromotionConsistency -Name "missing_from_report") | Where-Object { $_ })) {
+      $mismatches.Add("Candidate promotion consistency mismatch: $missing")
+    }
+  }
 
   return [pscustomobject][ordered]@{
     dashboard_top_stories = $jsonTop
@@ -5751,7 +6702,7 @@ function New-PipelineConsistencyCheck {
     boilerplate_removed_count = [int](Get-ObjectNumber -Object $summary -Names @("boilerplate_removed_count"))
     boilerplate_remaining_count = [int](Get-ObjectNumber -Object $summary -Names @("boilerplate_remaining_count"))
     cluster_contamination_rate = [double](Get-ObjectNumber -Object $summary -Names @("cluster_contamination_rate"))
-    candidate_promotion_consistency_check = (@($mismatches.ToArray() | Where-Object { $_ -match "Candidate promoted" }).Count -eq 0)
+    candidate_promotion_consistency_check = (@($mismatches.ToArray() | Where-Object { $_ -match "Candidate promoted|Candidate promotion consistency" }).Count -eq 0)
     counts_match = ($mismatches.Count -eq 0)
     mismatches = @($mismatches.ToArray())
   }
@@ -5873,12 +6824,9 @@ function Get-ArticleDispositionRows {
       $primaryReason = [string](Get-ObjectValue -Object $orphan -Name "reason_orphaned")
       if (-not $primaryReason) { $primaryReason = "No validated narrative support" }
       $orphanCandidate = $true
+      $decision = "Orphan Candidate"
       if ($promoted) {
-        $decision = "Used in Emerging Signal"
-        $usedEmerging = $true
-      }
-      else {
-        $decision = "Orphan Candidate"
+        $secondaryReasons.Add("Candidate signal flagged for monitoring but not present in final emerging-signal state")
       }
     }
     elseif ($keptOrRejected -match "(?i)reject") {
@@ -5937,24 +6885,65 @@ function Get-ArticleDispositionRows {
 }
 
 function Get-NarrativeCandidateRows {
-  param([object[]] $DispositionRows)
+  param(
+    [object[]] $DispositionRows,
+    [AllowNull()][object] $AnalysisJson = $null
+  )
 
   $candidateRows = New-Object System.Collections.Generic.List[object]
+  $hasEmergingState = ($null -ne $AnalysisJson)
+  $actualEmergingGroups = @()
+  if ($hasEmergingState) {
+    $emergingSignals = @((Get-ObjectValue -Object $AnalysisJson -Name "emerging_signals") | Where-Object { $null -ne $_ })
+    if ($emergingSignals.Count -eq 0) {
+      $summary = Get-ObjectValue -Object $AnalysisJson -Name "narrative_integrity"
+      if ($summary) { $emergingSignals = @((Get-ObjectValue -Object $summary -Name "emerging_signals") | Where-Object { $null -ne $_ }) }
+    }
+    $actualEmergingGroups = @(
+      foreach ($signal in @($emergingSignals)) {
+        foreach ($value in @((Get-ObjectValue -Object $signal -Name "candidate_group"), (Get-ObjectValue -Object $signal -Name "category"))) {
+          if ($value) {
+            $normalized = Get-NormalizedClassificationLabel -Category ([string]$value)
+            if ($normalized) { $normalized }
+          }
+        }
+      }
+    ) | Select-Object -Unique
+  }
   $eligible = @($DispositionRows | Where-Object {
       $_.final_decision -in @("Used in Emerging Signal", "Orphan Candidate") -and
       $_.category -and
       $_.category -notmatch "(?i)low-confidence|miscellaneous|general intelligence"
     })
 
-  foreach ($group in @($eligible | Group-Object category)) {
+  foreach ($group in @($eligible | Group-Object {
+        $candidateGroup = [string](Get-ObjectValue -Object $_ -Name "candidate_group")
+        if (-not [string]::IsNullOrWhiteSpace($candidateGroup)) { $candidateGroup } else { [string](Get-ObjectValue -Object $_ -Name "category") }
+      })) {
     $items = @($group.Group)
     if ($items.Count -eq 0) { continue }
     $sources = @($items | ForEach-Object { $_.source } | Where-Object { $_ } | Select-Object -Unique)
     $avgScore = [Math]::Round((@($items | ForEach-Object { [double]$_.relevance_score }) | Measure-Object -Average).Average, 1)
     $promotionScore = [Math]::Min(100, [Math]::Round(($avgScore + ($items.Count * 12) + ($sources.Count * 10)), 1))
-    $promotedCount = @($items | Where-Object { $_.final_decision -eq "Used in Emerging Signal" }).Count
-    $status = if ($promotedCount -gt 0 -or (($items.Count -ge 2 -or $sources.Count -ge 2) -and $promotionScore -ge 55)) { "Promoted to Emerging Signal" } elseif ($avgScore -lt 30) { "Rejected - low confidence" } elseif ($promotionScore -ge 40) { "Monitoring" } else { "Rejected - insufficient overlap" }
-    $reason = if ($status -eq "Promoted to Emerging Signal") { "Related signal retained below the Top Story evidence bar" } elseif ($status -eq "Monitoring") { "Single or thin source signal" } elseif ($status -eq "Rejected - low confidence") { "Average relevance or classification confidence was too low" } else { "Insufficient overlap or confidence" }
+    $promotedCount = @($items | Where-Object { Get-ObjectValue -Object $_ -Name "final_decision" -eq "Used in Emerging Signal" }).Count
+    $groupKey = Get-NormalizedClassificationLabel -Category ([string]$group.Name)
+    $matchesActualEmergingSignal = if ($hasEmergingState) { $actualEmergingGroups -contains $groupKey } else { $promotedCount -gt 0 }
+    $status = if ($promotedCount -gt 0 -and $matchesActualEmergingSignal) {
+      "Promoted to Emerging Signal"
+    }
+    elseif (($items.Count -ge 2 -or $sources.Count -ge 2) -and $promotionScore -ge 55) {
+      "Monitoring - candidate signal"
+    }
+    elseif ($avgScore -lt 30) {
+      "Rejected - low confidence"
+    }
+    elseif ($promotionScore -ge 40) {
+      "Monitoring"
+    }
+    else {
+      "Rejected - insufficient overlap"
+    }
+    $reason = if ($status -eq "Promoted to Emerging Signal") { "Related signal retained below the Top Story evidence bar" } elseif ($status -match "^Monitoring" -and $promotedCount -gt 0 -and -not $matchesActualEmergingSignal) { "Candidate signal was flagged upstream but no matching final emerging-signal group was retained" } elseif ($status -match "^Monitoring") { "Related signal retained for monitoring but not promoted into final report state" } elseif ($status -eq "Rejected - low confidence") { "Average relevance or classification confidence was too low" } else { "Insufficient overlap or confidence" }
 
     $candidateRows.Add([pscustomobject][ordered]@{
         "Candidate Narrative" = $group.Name
@@ -6040,6 +7029,14 @@ function New-FinalReportState {
     narrative_candidate_count = @($NarrativeCandidateRows).Count
   }
 
+  $canonicalStories = @((Get-ObjectValue -Object $AnalysisJson -Name "canonical_stories") | Where-Object { $null -ne $_ })
+  if ($canonicalStories.Count -eq 0) { $canonicalStories = @(New-CanonicalStoryObjects -AnalysisJson $AnalysisJson -ArticleDispositionRows $ArticleDispositionRows) }
+  $classificationCorrections = @((Get-ObjectValue -Object $AnalysisJson -Name "classification_corrections") | Where-Object { $null -ne $_ })
+  if ($classificationCorrections.Count -eq 0) { $classificationCorrections = @(Get-ClassificationCorrectionRows -AnalysisJson $AnalysisJson) }
+  $topicProfiles = @((Get-ObjectValue -Object $AnalysisJson -Name "topic_profiles") | Where-Object { $null -ne $_ })
+  if ($topicProfiles.Count -eq 0) { $topicProfiles = @(New-TopicProfiles -AnalysisJson $AnalysisJson) }
+  $candidatePromotionConsistency = Get-ObjectValue -Object $AnalysisJson -Name "candidate_promotion_consistency"
+
   $validationStatus = [pscustomobject][ordered]@{
     narrative_integrity_passed = if ($IntegrityValidation) { [bool](Get-ObjectValue -Object $IntegrityValidation -Name "passed") } elseif ($FinalReportStats) { [bool](Get-ObjectValue -Object $FinalReportStats -Name "narrative_integrity_passed") } else { $false }
     failures = if ($IntegrityValidation) { @(Get-ObjectValue -Object $IntegrityValidation -Name "failures") } elseif ($FinalReportStats) { @(Get-ObjectValue -Object $FinalReportStats -Name "narrative_integrity_failures") } else { @() }
@@ -6050,13 +7047,18 @@ function New-FinalReportState {
 
   return [pscustomobject][ordered]@{
     generated_at = (Get-Date).ToString("o")
+    canonical_stories = @($canonicalStories)
     validated_stories = @(Get-ObjectValue -Object $AnalysisJson -Name "validated_stories")
     rejected_stories = @(Get-ObjectValue -Object $AnalysisJson -Name "rejected_stories")
     emerging_signals = @(Get-ObjectValue -Object $summary -Name "emerging_signals")
+    other_notable_developments = @(Get-ObjectValue -Object $AnalysisJson -Name "other_notable_developments")
     daily_change_comparison = Get-ObjectValue -Object $AnalysisJson -Name "daily_change_comparison"
     orphan_articles = @(Get-ObjectValue -Object $summary -Name "orphan_articles")
     article_dispositions = @($ArticleDispositionRows)
     narrative_candidates = @($NarrativeCandidateRows)
+    candidate_promotion_consistency = $candidatePromotionConsistency
+    classification_corrections = @($classificationCorrections)
+    topic_profiles = @($topicProfiles)
     appendix_records = @($appendixRecords)
     quality_metrics = $qualityMetrics
     boilerplate_metrics = $boilerplateMetrics
@@ -6293,10 +7295,12 @@ $boilerplateCleanupDebugPath = "boilerplate_cleanup_debug_$dateStamp.csv"
 $storyEvidenceDebugPath = "story_evidence_debug_$dateStamp.csv"
 $categoryValidationDebugPath = "category_validation_debug_$dateStamp.csv"
 $classificationConfidenceDebugPath = "classification_confidence_debug_$dateStamp.csv"
+$classificationCorrectionsDebugPath = "classification_corrections_debug_$dateStamp.csv"
 $narrativeTitleDebugPath = "narrative_title_debug_$dateStamp.csv"
 $articleDispositionDebugPath = "article_disposition_debug_$dateStamp.csv"
 $ollamaInputValidationPath = "ollama_input_validation_$dateStamp.json"
 $pipelineConsistencyCheckPath = "pipeline_consistency_check_$dateStamp.json"
+$candidatePromotionConsistencyPath = "candidate_promotion_consistency_$dateStamp.json"
 $finalReportStatePath = "final_report_state_$dateStamp.json"
 $dailyChangeComparisonPath = "daily_change_comparison_$dateStamp.json"
 $runTimestamp = Get-Date -Format "yyyyMMdd_HHmmss"
@@ -6348,10 +7352,12 @@ function Save-CurrentRunArchive {
       $storyEvidenceDebugPath,
       $categoryValidationDebugPath,
       $classificationConfidenceDebugPath,
+      $classificationCorrectionsDebugPath,
       $narrativeTitleDebugPath,
       $articleDispositionDebugPath,
       $ollamaInputValidationPath,
       $pipelineConsistencyCheckPath,
+      $candidatePromotionConsistencyPath,
       $finalReportStatePath,
       $dailyChangeComparisonPath,
       $reportMarkdownPath,
@@ -6806,10 +7812,12 @@ $debugArtifacts = @(
   $storyEvidenceDebugPath,
   $categoryValidationDebugPath,
   $classificationConfidenceDebugPath,
+  $classificationCorrectionsDebugPath,
   $narrativeTitleDebugPath,
   $articleDispositionDebugPath,
   $ollamaInputValidationPath,
   $pipelineConsistencyCheckPath,
+  $candidatePromotionConsistencyPath,
   $finalReportStatePath
 )
 foreach ($debugArtifact in $debugArtifacts) {
@@ -6861,9 +7869,21 @@ $analysisJsonForReport | Add-Member -NotePropertyName "daily_change_comparison" 
 $dailyChangeComparison | ConvertTo-Json -Depth 12 | Set-Content -LiteralPath $dailyChangeComparisonPath -Encoding UTF8
 $generatedFiles.Add($dailyChangeComparisonPath)
 $articleDispositionRows = @(Get-ArticleDispositionRows -AnalysisJson $analysisJsonForReport -QualityDebugCsvPath $qualityDebugCsvPath)
-$narrativeCandidateRows = @(Get-NarrativeCandidateRows -DispositionRows $articleDispositionRows)
+$narrativeCandidateRows = @(Get-NarrativeCandidateRows -DispositionRows $articleDispositionRows -AnalysisJson $analysisJsonForReport)
 $analysisJsonForReport | Add-Member -NotePropertyName "article_dispositions" -NotePropertyValue @($articleDispositionRows) -Force
 $analysisJsonForReport | Add-Member -NotePropertyName "narrative_candidates" -NotePropertyValue @($narrativeCandidateRows) -Force
+$classificationCorrectionRows = @(Get-ClassificationCorrectionRows -AnalysisJson $analysisJsonForReport)
+$analysisJsonForReport | Add-Member -NotePropertyName "classification_corrections" -NotePropertyValue @($classificationCorrectionRows) -Force
+$canonicalStoriesForReport = @((Get-ObjectValue -Object $analysisJsonForReport -Name "canonical_stories") | Where-Object { $null -ne $_ })
+if ($canonicalStoriesForReport.Count -eq 0) {
+  $canonicalStoriesForReport = @(New-CanonicalStoryObjects -AnalysisJson $analysisJsonForReport -ArticleDispositionRows $articleDispositionRows)
+  $analysisJsonForReport | Add-Member -NotePropertyName "canonical_stories" -NotePropertyValue @($canonicalStoriesForReport) -Force
+}
+$topicProfilesForReport = @((Get-ObjectValue -Object $analysisJsonForReport -Name "topic_profiles") | Where-Object { $null -ne $_ })
+if ($topicProfilesForReport.Count -eq 0) {
+  $topicProfilesForReport = @(New-TopicProfiles -AnalysisJson $analysisJsonForReport)
+  $analysisJsonForReport | Add-Member -NotePropertyName "topic_profiles" -NotePropertyValue @($topicProfilesForReport) -Force
+}
 try {
   Write-ClusterAssignmentDebug -AnalysisJson $analysisJsonForReport -Path $clusterAssignmentDebugPath
   Write-StoryKeyDevelopmentDebug -AnalysisJson $analysisJsonForReport -Path $keyDevelopmentDebugPath
@@ -6876,6 +7896,7 @@ try {
   Write-StoryEvidenceDebug -AnalysisJson $analysisJsonForReport -Path $storyEvidenceDebugPath
   Write-CategoryValidationDebug -AnalysisJson $analysisJsonForReport -Path $categoryValidationDebugPath
   Write-ClassificationConfidenceDebug -AnalysisJson $analysisJsonForReport -Path $classificationConfidenceDebugPath
+  Write-ClassificationCorrectionsDebug -AnalysisJson $analysisJsonForReport -Path $classificationCorrectionsDebugPath
   Write-NarrativeTitleDebug -AnalysisJson $analysisJsonForReport -Path $narrativeTitleDebugPath
   Write-ArticleDispositionDebug -AnalysisJson $analysisJsonForReport -QualityDebugCsvPath $qualityDebugCsvPath -Path $articleDispositionDebugPath
 }
@@ -6921,6 +7942,11 @@ $finalMarkdown = Get-Content -LiteralPath $reportMarkdownPath -Raw
 Set-Content -LiteralPath $finalBeforePdfPath -Value $finalMarkdown -Encoding UTF8
 $appendixRecordCount = Get-AppendixRecordCountFromMarkdown -Markdown $finalMarkdown
 $finalReportStats = New-FinalReportStats -AiOutput $aiBodyMarkdown -FinalMarkdown $finalMarkdown -AppendixRecordCount $appendixRecordCount
+$candidatePromotionConsistencyCheck = New-CandidatePromotionConsistencyCheck `
+  -AnalysisJson $analysisJsonForReport `
+  -FinalMarkdown $finalMarkdown
+$analysisJsonForReport | Add-Member -NotePropertyName "candidate_promotion_consistency" -NotePropertyValue $candidatePromotionConsistencyCheck -Force
+$candidatePromotionConsistencyCheck | ConvertTo-Json -Depth 10 | Set-Content -LiteralPath $candidatePromotionConsistencyPath -Encoding UTF8
 $pipelineConsistencyCheck = New-PipelineConsistencyCheck `
   -AnalysisJson $analysisJsonForReport `
   -FinalReportStats $finalReportStats `

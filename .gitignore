@@ -56,7 +56,9 @@ boilerplate_cleanup_debug_*.csv
 story_evidence_debug_*.csv
 category_validation_debug_*.csv
 classification_confidence_debug_*.csv
+classification_corrections_debug_*.csv
 narrative_title_debug_*.csv
+candidate_promotion_consistency_*.json
 
 # Smoke-test artifacts
 smoke_*
