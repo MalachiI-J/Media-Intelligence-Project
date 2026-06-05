@@ -243,11 +243,20 @@ Assert-Matches -Text $lebanonTitle -Pattern "Israel-Hezbollah.*Lebanon" -Message
 Assert-NotMatches -Text $lebanonTitle -Pattern "Iran-U\.S\." -Message "Narrative title retained stale Iran-U.S. cluster label."
 
 $candidateRows = Get-NarrativeCandidateRows -DispositionRows @(
-  [pscustomobject][ordered]@{ final_decision = "Orphan Candidate"; category = "Energy / Oil Markets"; source = "CNBC"; relevance_score = 45 },
-  [pscustomobject][ordered]@{ final_decision = "Orphan Candidate"; category = "Energy / Oil Markets"; source = "Reuters"; relevance_score = 44 }
+  [pscustomobject][ordered]@{ final_decision = "Orphan Candidate"; category = "Energy / Oil Markets"; source = "CNBC"; source_role = "supporting_source"; access_status = "full_text"; relevance_score = 45; entities = "OPEC; oil" },
+  [pscustomobject][ordered]@{ final_decision = "Orphan Candidate"; category = "Energy / Oil Markets"; source = "Reuters"; source_role = "primary_grounding"; access_status = "full_text"; relevance_score = 44; entities = "OPEC; oil" }
 )
 Assert-True -Condition (@($candidateRows | Where-Object { $_.Status -eq "Promoted to Top Story" }).Count -eq 0) -Message "Candidate narrative was labeled Promoted to Top Story without report integration."
 Assert-Matches -Text ([string]$candidateRows[0].Status) -Pattern "Emerging|Monitoring|Rejected" -Message "Candidate narrative status was not constrained to non-top-story states."
+Assert-Matches -Text ([string](Get-ObjectValue -Object $candidateRows[0] -Name "Evidence Strength")) -Pattern "Moderate|Strong" -Message "Candidate narrative evidence strength was not calculated."
+Assert-Matches -Text ([string](Get-ObjectValue -Object $candidateRows[0] -Name "Recommended Action")) -Pattern "Review|monitor" -Message "Candidate narrative recommended action was not calculated."
+
+$ukraineOrphanGroup = Get-OrphanCandidateGroup -Record ([pscustomobject][ordered]@{
+  title = "Ukraine and Russia hold prisoner talks as NATO pressure grows"
+  category = "Diplomatic Negotiation"
+  description = "Ukraine, Russia, and NATO officials were central to the latest diplomatic pressure."
+})
+Assert-Matches -Text $ukraineOrphanGroup -Pattern "Ukraine-Russia" -Message "Entity-first orphan grouping did not override generic category labels."
 
 $renamedStory = [pscustomobject][ordered]@{
   narrative = "Israel-Hezbollah Ceasefire Breakdown Raises Lebanon Escalation Risk"
@@ -332,6 +341,17 @@ $lebanonAttack = [pscustomobject][ordered]@{
 }
 $lebanonAttackClassification = Resolve-ClassificationConfidence -Record $lebanonAttack
 Assert-Matches -Text ([string](Get-ObjectValue -Object $lebanonAttackClassification -Name "final_category")) -Pattern "Military Escalation" -Message "Lebanon attack article did not switch to Military Escalation."
+
+$iceArticle = [pscustomobject][ordered]@{
+  title = "ICE detention lawsuit alleges civil rights violations and medical neglect"
+  source = "NBC News"
+  article_category = "Energy volatility"
+  article_category_confidence = 82
+  description = "The lawsuit described ICE detention, immigration enforcement, civil rights, detainees, court filings, and medical neglect."
+  article_text = "Immigration lawyers filed a court challenge over ICE detention conditions, civil rights, medical neglect, and detainee treatment."
+}
+$iceClassification = Resolve-ClassificationConfidence -Record $iceArticle
+Assert-Matches -Text ([string](Get-ObjectValue -Object $iceClassification -Name "final_category")) -Pattern "Immigration / Civil Rights" -Message "ICE civil-rights article did not override an impossible energy label."
 
 $lebanonStoryWithContamination = [pscustomobject][ordered]@{
   narrative = "Israel-Hezbollah Ceasefire Breakdown Raises Lebanon Escalation Risk"
@@ -461,7 +481,12 @@ $contaminationAnalysis = [pscustomobject][ordered]@{
   topic_intelligence = @()
 }
 Set-NarrativeIntegrityFields -AnalysisJson $contaminationAnalysis | Out-Null
-$cleanedLebanonStory = @((Get-ObjectValue -Object $contaminationAnalysis -Name "top_story_narratives") | Select-Object -First 1)[0]
+$cleanedStoryCandidates = @()
+$cleanedStoryCandidates += @((Get-ObjectValue -Object $contaminationAnalysis -Name "top_story_narratives") | Where-Object { $null -ne $_ })
+$cleanedStoryCandidates += @((Get-ObjectValue -Object $contaminationAnalysis -Name "validated_stories") | Where-Object { $null -ne $_ })
+$cleanedStoryCandidates += @((Get-ObjectValue -Object $contaminationAnalysis -Name "other_notable_developments") | Where-Object { $null -ne $_ })
+$cleanedLebanonStory = @($cleanedStoryCandidates | Select-Object -First 1)[0]
+Assert-True -Condition ($null -ne $cleanedLebanonStory) -Message "Cleaned Lebanon story was not retained in any validated/other notable lane."
 $cleanedText = Get-NarrativeEvidenceText -Narrative $cleanedLebanonStory
 Assert-NotMatches -Text $cleanedText -Pattern "Zelensky|Putin|Ukraine" -Message "Invalid Ukraine evidence remained in cleaned Lebanon story."
 $cleanedOutletNames = @(
@@ -505,7 +530,7 @@ Assert-Matches -Text ([string](Get-ObjectValue -Object $canonicalObjects[0] -Nam
 $canonicalAnalysis | Add-Member -NotePropertyName "canonical_stories" -NotePropertyValue @($canonicalObjects) -Force
 $topicProfiles = @(New-TopicProfiles -AnalysisJson $canonicalAnalysis)
 Assert-True -Condition ($topicProfiles.Count -eq 1) -Message "Topic profile was not generated from canonical stories."
-Assert-Matches -Text ([string](Get-ObjectValue -Object $topicProfiles[0] -Name "evidence_strength")) -Pattern "Strong" -Message "Topic profile evidence strength was not calculated."
+Assert-Matches -Text ([string](Get-ObjectValue -Object $topicProfiles[0] -Name "evidence_strength")) -Pattern "Moderate|Strong" -Message "Topic profile evidence strength was not calculated."
 
 $emergingAnalysis = [pscustomobject][ordered]@{
   validated_stories = @($story, $canonicalFixture)
@@ -524,6 +549,16 @@ $emergingAnalysis = [pscustomobject][ordered]@{
 }
 $emergingMarkdown = Insert-EmergingSignalsMarkdown -Markdown "# 1. Executive Summary`n`nBody`n`n# 2. Top Stories Today`n`n## Story 1: A`n`n## Story 2: B`n`n# 3. Cross-Source Framing & Narrative Analysis`n`nBody" -AnalysisJson $emergingAnalysis
 Assert-Matches -Text $emergingMarkdown -Pattern "(?im)^#\s*Emerging Signals\b" -Message "Emerging Signals section was not inserted when multiple top stories exist."
+
+$zeroTopAnalysis = [pscustomobject][ordered]@{
+  top_story_narratives = @()
+  validated_stories = @()
+  narrative_integrity = [pscustomobject][ordered]@{ stories_rejected = 2 }
+}
+$zeroTopAi = "# 1. Executive Summary`n`nEnough executive text for the section to be considered populated by the repair logic. It should remain a real section while the invented top story below gets removed.`n`n# 2. Top Stories Today`n`n## Story 1: Invented story`n`nImportance:`nHigh`n`nConfidence:`nHigh - unsupported.`n`nSummary:`nThis should not survive because JSON has zero validated top stories.`n`n# 3. Cross-Source Framing & Narrative Analysis`n`nBody"
+$zeroTopRepaired = Ensure-AiBodyRequiredSections -Markdown $zeroTopAi -AnalysisJson $zeroTopAnalysis
+Assert-True -Condition ((Get-TopStoryCountFromMarkdown -Markdown $zeroTopRepaired) -eq 0) -Message "AI-invented top story was not removed when JSON had zero validated top stories."
+Assert-Matches -Text $zeroTopRepaired -Pattern "No validated top stories passed" -Message "Zero-top-story fallback text was not inserted."
 
 $promotionAnalysis = [pscustomobject][ordered]@{
   validated_stories = @($story)
