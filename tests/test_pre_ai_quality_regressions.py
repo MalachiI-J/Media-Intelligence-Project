@@ -8,7 +8,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from daily_media_intelligence.clustering import DEFAULT_MODEL
-from daily_media_intelligence.pre_ai_analyzer import build_output
+from daily_media_intelligence.pre_ai_analyzer import build_output, main as pre_ai_main
 
 
 FIXTURE = Path(__file__).parent / "fixtures" / "pre_ai_quality_fixture.csv"
@@ -116,6 +116,69 @@ def _write_source_mix_fixture(path: Path) -> None:
         writer.writerows(rows)
 
 
+def _write_narrative_assembly_fixture(path: Path) -> None:
+    rows: list[dict[str, str]] = []
+
+    def add(title: str, outlet: str, description: str, text: str, slug: str) -> None:
+        rows.append(
+            {
+                "title": title,
+                "outlet": outlet,
+                "source": outlet,
+                "canonical_outlet": outlet,
+                "description": description,
+                "article_text": text,
+                "url": f"https://example.com/{slug}",
+                "published_at": "2026-06-04T11:00:00Z",
+                "access_status": "full_text",
+                "source_role": "primary_grounding" if outlet in {"Reuters", "AP News"} else "supporting_source",
+                "content_weight": "1.0" if outlet in {"Reuters", "AP News"} else "0.85",
+            }
+        )
+
+    diplomacy_context = (
+        "Ukraine Russia NATO government officials European pressure statecraft channels "
+        "officials described institutional pressure and regional security concerns over the crisis."
+    )
+    security_context = (
+        "Ukraine Russia NATO ceasefire negotiations drone strike military pressure diplomacy talks "
+        "officials described battlefield risk and negotiations over the war."
+    )
+    add(
+        "Ukraine and Russia officials meet under NATO pressure",
+        "Reuters",
+        "Ukraine, Russia, NATO, government officials, European pressure, and statecraft channels shaped the story.",
+        diplomacy_context,
+        "reuters-ukraine-russia-talks",
+    )
+    add(
+        "AP: NATO monitors Ukraine-Russia drone escalation as talks continue",
+        "AP News",
+        "Ukraine and Russia remained tied to NATO monitoring, drone attacks, military escalation, and ceasefire talks.",
+        security_context,
+        "ap-ukraine-russia-drone",
+    )
+    add(
+        "CNN: White House watches Ukraine-Russia negotiations after drone strikes",
+        "CNN",
+        "U.S. officials watched Ukraine-Russia diplomacy, NATO security pressure, drone attacks, and ceasefire negotiations.",
+        security_context,
+        "cnn-ukraine-russia-white-house",
+    )
+    add(
+        "Paul McCartney reflects on studio memories in celebrity interview",
+        "The Guardian",
+        "The music interview focused on celebrity, albums, nostalgia, and entertainment.",
+        "Music album film television celebrity entertainment nostalgia culture interview.",
+        "guardian-mccartney-interview",
+    )
+
+    with path.open("w", encoding="utf-8-sig", newline="") as handle:
+        writer = csv.DictWriter(handle, fieldnames=list(rows[0].keys()))
+        writer.writeheader()
+        writer.writerows(rows)
+
+
 class PreAiQualityRegressionTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls) -> None:
@@ -208,6 +271,87 @@ class PreAiQualityRegressionTests(unittest.TestCase):
             if record.source == "Fox News" and record.kept_or_rejected == "rejected" and "source mix" in record.reject_reason.lower()
         ]
         self.assertTrue(rejected_for_balance)
+
+    def test_narrative_assembly_rescues_entity_rich_low_confidence_records(self) -> None:
+        with TemporaryDirectory() as temp_dir:
+            fixture = Path(temp_dir) / "assembly_fixture.csv"
+            _write_narrative_assembly_fixture(fixture)
+            args = Namespace(
+                input_csv=str(fixture),
+                output_json="",
+                debug_csv="",
+                max_quality_records=10,
+                min_score=6.0,
+                cluster_threshold=0.50,
+                allow_model_download=False,
+                model=DEFAULT_MODEL,
+                top_n=10,
+                max_records=0,
+            )
+            output, _ = build_output(args)
+
+        assembly = output["narrative_assembly"]
+        self.assertGreaterEqual(assembly["assembly_pool_count"], 3)
+        self.assertGreaterEqual(assembly["candidate_narrative_count"], 1)
+
+        ukraine_candidates = [
+            candidate
+            for candidate in assembly["candidate_narratives"]
+            if "ukraine" in candidate["display_title"].lower()
+            or any(str(item.get("text", "")).lower() in {"ukraine", "russia"} for item in candidate["shared_countries"])
+        ]
+        self.assertTrue(ukraine_candidates)
+        self.assertIn(ukraine_candidates[0]["evidence_strength"], {"Moderate", "Strong", "Very Strong"})
+        self.assertIn(
+            ukraine_candidates[0]["promotion_status"],
+            {"Top Story Candidate", "Other Notable Development", "Near-Miss Narrative"},
+        )
+
+        low_confidence_assembled = [
+            record
+            for record in output["records"]
+            if "Ukraine" in record["title"]
+            and record["assembly_pool_eligible"]
+            and record["article_category_confidence"] < 70
+        ]
+        self.assertTrue(low_confidence_assembled)
+
+        junk = next(record for record in output["records"] if "Paul McCartney" in record["title"])
+        self.assertFalse(junk["assembly_pool_eligible"])
+        self.assertEqual(junk["kept_or_rejected"], "rejected")
+
+    def test_narrative_assembly_debug_files_are_written(self) -> None:
+        with TemporaryDirectory() as temp_dir:
+            fixture = Path(temp_dir) / "assembly_fixture.csv"
+            output_json = Path(temp_dir) / "daily_news_pre_ai_2026-06-04.json"
+            debug_csv = Path(temp_dir) / "quality_debug_2026-06-04.csv"
+            _write_narrative_assembly_fixture(fixture)
+
+            pre_ai_main(
+                [
+                    "--input",
+                    str(fixture),
+                    "--output-json",
+                    str(output_json),
+                    "--debug-csv",
+                    str(debug_csv),
+                    "--max-quality-records",
+                    "10",
+                    "--min-score",
+                    "6",
+                    "--cluster-threshold",
+                    "0.50",
+                    "--allow-model-download",
+                    "false",
+                ]
+            )
+
+            self.assertTrue(debug_csv.exists())
+            self.assertTrue((Path(temp_dir) / "cluster_assignment_debug_2026-06-04.csv").exists())
+            self.assertTrue((Path(temp_dir) / "narrative_assembly_pool_debug_2026-06-04.csv").exists())
+            self.assertTrue((Path(temp_dir) / "candidate_narratives_debug_2026-06-04.csv").exists())
+            self.assertTrue((Path(temp_dir) / "rescued_articles_debug_2026-06-04.csv").exists())
+            self.assertTrue((Path(temp_dir) / "rejected_after_assembly_debug_2026-06-04.csv").exists())
 
 
 if __name__ == "__main__":
