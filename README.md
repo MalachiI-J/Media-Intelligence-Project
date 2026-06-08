@@ -114,7 +114,7 @@ Examples:
 - `Immigration Enforcement and Civil-Rights Pressure`
 - `Retail Spending and Consumer Economy Outlook`
 
-The PowerShell report assembly also keeps a final naming safety pass, so generic labels are rewritten when supporting evidence clearly points to a more specific story.
+The PowerShell report assembly also keeps a final naming safety pass, so generic labels are rewritten when supporting evidence clearly points to a more specific story. When `-KeepDebugFiles` is enabled, `narrative_title_debug_YYYY-MM-DD.csv` includes the naming strategy, evidence terms, whether the input title was generic, and whether the final title was rewritten.
 
 ## Source Mix Balancer
 

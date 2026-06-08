@@ -404,6 +404,32 @@ $lebanonNarrative = [pscustomobject][ordered]@{
 $lebanonTitle = Get-ImprovedNarrativeTitle -Narrative $lebanonNarrative
 Assert-Matches -Text $lebanonTitle -Pattern "Israel-Hezbollah.*Lebanon" -Message "Narrative title did not update from stale Iran-U.S. diplomacy label."
 Assert-NotMatches -Text $lebanonTitle -Pattern "Iran-U\.S\." -Message "Narrative title retained stale Iran-U.S. cluster label."
+$genericSanctionsNarrative = [pscustomobject][ordered]@{
+  narrative = "Sanctions Escalation and Economic Pressure"
+  shared_entities = @("Russia", "oil", "sanctions")
+  frames = @("Economic", "Market")
+  supporting_articles = @(
+    [pscustomobject][ordered]@{ headline = "Russian oil tanker sanctions tighten pressure on shipping routes"; source = "Reuters"; excerpt = "Russia-linked crude tankers, oil sanctions, and shipping pressure shaped the energy market signal." },
+    [pscustomobject][ordered]@{ headline = "Markets watch crude supply as Russian tanker sanctions expand"; source = "CNBC"; excerpt = "Oil traders tracked tanker sanctions, crude supply, and shipping disruption risk." }
+  )
+}
+$genericSanctionsTitle = Get-ImprovedNarrativeTitle -Narrative $genericSanctionsNarrative
+Assert-Matches -Text $genericSanctionsTitle -Pattern "Russian Oil Sanctions.*Energy-Shipping" -Message "Generic sanctions/economic narrative was not renamed from evidence terms."
+$genericNamingProfile = Get-NarrativeNamingProfile -Narrative $genericSanctionsNarrative
+Assert-True -Condition ([bool](Get-ObjectValue -Object $genericNamingProfile -Name "title_changed")) -Message "Narrative naming profile did not record a title rewrite."
+Assert-Matches -Text ((Get-ObjectValue -Object $genericNamingProfile -Name "evidence_terms") -join "; ") -Pattern "Russia|Energy|Sanctions" -Message "Narrative naming profile did not expose evidence terms."
+
+$narrativeTitleDebugPath = Join-Path ([System.IO.Path]::GetTempPath()) "narrative_title_debug_regression.csv"
+try {
+  Write-NarrativeTitleDebug -AnalysisJson ([pscustomobject][ordered]@{ validated_stories = @($genericSanctionsNarrative); top_story_narratives = @(); narrative_superclusters = @() }) -Path $narrativeTitleDebugPath
+  $narrativeTitleDebugRows = @(Import-Csv -LiteralPath $narrativeTitleDebugPath)
+  Assert-True -Condition ($narrativeTitleDebugRows.Count -eq 1) -Message "Narrative title debug row was not written."
+  Assert-Matches -Text ([string]$narrativeTitleDebugRows[0].new_title) -Pattern "Russian Oil Sanctions" -Message "Narrative title debug did not show improved title."
+  Assert-Matches -Text ([string]$narrativeTitleDebugRows[0].naming_strategy) -Pattern "evidence_rule_rewrite" -Message "Narrative title debug did not include naming strategy."
+}
+finally {
+  Remove-Item -LiteralPath $narrativeTitleDebugPath -Force -ErrorAction SilentlyContinue
+}
 
 $candidateRows = Get-NarrativeCandidateRows -DispositionRows @(
   [pscustomobject][ordered]@{ final_decision = "Orphan Candidate"; category = "Energy / Oil Markets"; source = "CNBC"; source_role = "supporting_source"; access_status = "full_text"; relevance_score = 45; entities = "OPEC; oil" },
