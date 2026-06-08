@@ -2059,6 +2059,10 @@ function New-CanonicalStoryObjects {
           dominant_countries = @($entityBuckets.countries)
           dominant_organizations = @($entityBuckets.organizations)
           dominant_frames = @(Get-StoryDominantFrameList -Story $story)
+          narrative_name_strategy = Get-ObjectValue -Object $story -Name "narrative_name_strategy"
+          narrative_name_evidence_terms = @((Get-ObjectValue -Object $story -Name "narrative_name_evidence_terms"))
+          narrative_name_was_improved = [bool](Get-ObjectValue -Object $story -Name "narrative_name_was_improved")
+          narrative_name_generic_input = [bool](Get-ObjectValue -Object $story -Name "narrative_name_generic_input")
           evidence_strength = $evidenceStrength
           contamination_rate = $contaminationRate
           included_in_report = [bool]$included
@@ -2869,15 +2873,18 @@ function Set-NarrativeIntegrityFields {
           $story | Add-Member -NotePropertyName "shared_entities" -NotePropertyValue @($cleanSharedEntities) -Force
           Update-StoryFieldsFromCleanSupporting -Story $story -CleanSupporting @($cleanSupporting.ToArray()) -AiReadyRecords $aiReadyRecords | Out-Null
 
-          $improvedName = Get-ImprovedNarrativeTitle -Narrative $story
+          $namingProfile = Get-NarrativeNamingProfile -Narrative $story
+          $improvedName = [string](Get-ObjectValue -Object $namingProfile -Name "improved_title")
+          if ([string]::IsNullOrWhiteSpace($improvedName)) { $improvedName = $name }
           if ($improvedName -and $improvedName -ne $name) {
             $story | Add-Member -NotePropertyName "original_narrative_name" -NotePropertyValue $name -Force
             $story | Add-Member -NotePropertyName "narrative" -NotePropertyValue $improvedName -Force
             $story | Add-Member -NotePropertyName "name" -NotePropertyValue $improvedName -Force
           }
-          else {
-            $improvedName = $name
-          }
+          $story | Add-Member -NotePropertyName "narrative_name_strategy" -NotePropertyValue ([string](Get-ObjectValue -Object $namingProfile -Name "naming_strategy")) -Force
+          $story | Add-Member -NotePropertyName "narrative_name_evidence_terms" -NotePropertyValue @((Get-ObjectValue -Object $namingProfile -Name "evidence_terms")) -Force
+          $story | Add-Member -NotePropertyName "narrative_name_was_improved" -NotePropertyValue ([bool](Get-ObjectValue -Object $namingProfile -Name "title_changed")) -Force
+          $story | Add-Member -NotePropertyName "narrative_name_generic_input" -NotePropertyValue ([bool](Get-ObjectValue -Object $namingProfile -Name "generic_input_title")) -Force
 
           Add-CanonicalStoryMetadata -Story $story -CanonicalName $name -DisplayTitle $improvedName | Out-Null
           Repair-StoryEvidenceForCurrentTitle -Story $story -AiReadyRecords $aiReadyRecords | Out-Null
@@ -5591,9 +5598,43 @@ function Test-IsGenericNarrativeTitle {
   param([AllowNull()][string] $Title)
 
   if ([string]::IsNullOrWhiteSpace($Title)) { return $true }
-  return ($Title -match "(?i)\b(general news|miscellaneous|various stories|regional military escalation|economic pressure|fiscal consequences|sanctions escalation and economic pressure|political developments|general intelligence signal|emerging signal|consumer outlook|energy volatility|regional conflict)\b")
+  return ($Title -match "(?i)\b(general news|miscellaneous|various stories|regional military escalation|economic pressure|fiscal consequences|sanctions escalation and economic pressure|political developments|general intelligence signal|emerging signal|consumer outlook|energy volatility|regional conflict|middle east conflict|economic consequences|market pressure|diplomatic developments|security developments|global instability|policy developments|domestic developments|international developments|current developments|news development)\b")
 }
 
+function Get-NarrativeNamingEvidenceTerms {
+  param([AllowNull()][object] $Narrative)
+
+  $text = Get-NarrativeEvidenceText -Narrative $Narrative
+  if ([string]::IsNullOrWhiteSpace($text)) { return @() }
+
+  $patterns = [ordered]@{
+    Iran = "\b(iran|iranian|tehran|irgc)\b"
+    Israel = "\b(israel|israeli|idf)\b"
+    Gaza = "\b(gaza|rafah|palestinian|hamas)\b"
+    Lebanon = "\b(lebanon|beirut|hezbollah|litani)\b"
+    Ukraine = "\b(ukraine|kyiv|zelensky)\b"
+    Russia = "\b(russia|russian|moscow|putin)\b"
+    Hungary = "\b(hungary|hungarian|orban|magyar)\b"
+    Colombia = "\b(colombia|colombian)\b"
+    Diplomacy = "\b(talks?|negotiation|deal|ceasefire|envoy|mediator|agreement|diplomacy|treaty)\b"
+    Sanctions = "\b(sanction|sanctions|asset freeze|export control|sanctions relief)\b"
+    Military = "\b(missile|drone|strike|airstrike|troops?|military|war|attack|bombing|defense)\b"
+    Energy = "\b(oil|crude|opec|hormuz|tanker|refinery|fuel|energy|shipping lane|supply disruption|gas prices)\b"
+    Election = "\b(election|runoff|candidate|campaign|vote|presidency|parliament|primary)\b"
+    Immigration = "\b(ice|detention|detainee|deport|asylum|migrant|immigration|border|refugee)\b"
+    Legal = "\b(court|lawsuit|judge|doj|supreme court|indictment|ruling|investigation|legal challenge|prosecutor)\b"
+    Humanitarian = "\b(humanitarian|civilian|aid|displacement|famine|medical neglect|human rights|civil rights|abuse|detainees)\b"
+    ConsumerEconomy = "\b(retail|consumer|spending|sales|shopper|stores?|earnings|quarter|outlook|inflation|fed|federal reserve)\b"
+    Technology = "\b(openai|anthropic|artificial intelligence|ai\b|chip|semiconductor|data center|cyber|algorithm|model)\b"
+    PublicHealth = "\b(ebola|outbreak|virus|who\b|infection|disease|public health|quarantine|cases|deaths|vaccine)\b"
+  }
+
+  $terms = New-Object System.Collections.Generic.List[string]
+  foreach ($key in $patterns.Keys) {
+    if ($text -match "(?i)$($patterns[$key])") { $terms.Add([string]$key) }
+  }
+  return @($terms.ToArray() | Select-Object -Unique -First 12)
+}
 function Get-ImprovedNarrativeTitle {
   param([AllowNull()][object] $Narrative)
 
@@ -5612,6 +5653,10 @@ function Get-ImprovedNarrativeTitle {
   $hasLegal = $text -match "(?i)\b(court|lawsuit|judge|doj|supreme court|indictment|ruling|investigation|legal challenge|prosecutor)\b"
   $hasHumanitarian = $text -match "(?i)\b(humanitarian|civilian|aid|displacement|famine|medical neglect|human rights|civil rights|abuse|detainees)\b"
 
+  if ($text -match "(?i)\b(russia|russian|moscow|putin)\b" -and $text -match "(?i)\b(oil|tanker|shadow fleet|shipping|sanction|sanctions|crude)\b") {
+    return "Russian Oil Sanctions and Energy-Shipping Pressure"
+  }
+
   if ($text -match "(?i)\b(lebanon|beirut|hezbollah|litani)\b" -and $text -match "(?i)\b(israel|israeli|idf|strike|bombing|airstrike|attack|ceasefire)\b") {
     if ($text -match "(?i)\b(ceasefire|truce|violation|breakdown|rejects?|collapsed?)\b") {
       return "Israel-Hezbollah Ceasefire Breakdown Raises Lebanon Escalation Risk"
@@ -5622,7 +5667,8 @@ function Get-ImprovedNarrativeTitle {
     return "Iranian Missile and Drone Attacks Expand Gulf Security Risk"
   }
   if ($text -match "(?i)\b(ukraine|russia|kyiv|moscow|zelensky|putin)\b" -and ($hasDiplomacy -or $hasSanctions)) {
-    return "Ukraine Diplomacy and War Negotiation Pressure"
+    if ($hasMilitary) { return "Russia-Ukraine War Diplomacy and Security Pressure" }
+    return "Ukraine Diplomacy and Sanctions Pressure"
   }
   if ($text -match "(?i)\b(iran|israel|kuwait|gulf|hormuz|lebanon|hezbollah)\b") {
     if ($hasDiplomacy -and $hasEnergy) { return "Iran Diplomacy and Gulf Energy Risk" }
@@ -5640,6 +5686,7 @@ function Get-ImprovedNarrativeTitle {
   if ($text -match "(?i)\b(colombia|presidency|runoff)\b" -and $hasElection) {
     return "Colombia Runoff Election and Political Transition"
   }
+  if ($hasConsumer -and $text -match "(?i)\b(fed|federal reserve|inflation|interest rate|central bank|monetary)\b") { return "Consumer Spending, Inflation, and Monetary Policy" }
   if ($hasConsumer) { return "Retail Spending and Consumer Economy Outlook" }
   if ($hasImmigration -and $hasHumanitarian) { return "Immigration Enforcement and Civil-Rights Pressure" }
   if ($hasImmigration -and $hasLegal) { return "Immigration Enforcement and Legal Conflict" }
@@ -5653,6 +5700,37 @@ function Get-ImprovedNarrativeTitle {
   return $current
 }
 
+function Get-NarrativeNamingProfile {
+  param([AllowNull()][object] $Narrative)
+
+  $current = Get-NarrativeTitle -Narrative $Narrative
+  $improved = Get-ImprovedNarrativeTitle -Narrative $Narrative
+  if ([string]::IsNullOrWhiteSpace($improved)) { $improved = $current }
+  $generic = Test-IsGenericNarrativeTitle -Title $current
+  $changed = (-not [string]::IsNullOrWhiteSpace($improved)) -and ($improved -ne $current)
+  $terms = @(Get-NarrativeNamingEvidenceTerms -Narrative $Narrative)
+  $strategy = if ($changed) {
+    "evidence_rule_rewrite"
+  }
+  elseif (-not $generic) {
+    "validated_existing_title"
+  }
+  elseif ($terms.Count -gt 0) {
+    "generic_title_retained_with_evidence_terms"
+  }
+  else {
+    "unresolved_generic_title"
+  }
+
+  return [pscustomobject][ordered]@{
+    original_title = $current
+    improved_title = $improved
+    title_changed = [bool]$changed
+    generic_input_title = [bool]$generic
+    naming_strategy = $strategy
+    evidence_terms = @($terms)
+  }
+}
 function Get-NarrativeCoveredByText {
   param([object] $Narrative)
 
@@ -7099,6 +7177,9 @@ function Write-NarrativeTitleDebug {
   $seen = @{}
   $rows = foreach ($story in @(@(Get-ObjectValue -Object $AnalysisJson -Name "validated_stories") + @(Get-ObjectValue -Object $AnalysisJson -Name "top_story_narratives") + @(Get-ObjectValue -Object $AnalysisJson -Name "narrative_superclusters"))) {
     $newTitle = Get-NarrativeTitle -Narrative $story
+    $profile = Get-NarrativeNamingProfile -Narrative $story
+    $profileTitle = [string](Get-ObjectValue -Object $profile -Name "improved_title")
+    if (-not [string]::IsNullOrWhiteSpace($profileTitle)) { $newTitle = $profileTitle }
     if (-not $newTitle) { continue }
     $key = Get-NormalizedRecordTitleKey -Title $newTitle
     if ($key -and $seen.ContainsKey($key)) { continue }
@@ -7125,14 +7206,20 @@ function Write-NarrativeTitleDebug {
     }
     $countryTerms = @([regex]::Matches($evidence, "(?i)\b(Iran|Israel|Lebanon|Kuwait|Gaza|Ukraine|Russia|United States|Hungary|Colombia|China|Mexico|France|Germany)\b") | ForEach-Object { $_.Value } | Select-Object -Unique -First 8)
 
+    $strategy = [string](Get-ObjectValue -Object $profile -Name "naming_strategy")
+    $evidenceTerms = @((Get-ObjectValue -Object $profile -Name "evidence_terms"))
     [pscustomobject][ordered]@{
       old_title = $oldTitle
       new_title = $newTitle
+      title_changed = [bool](Get-ObjectValue -Object $profile -Name "title_changed")
+      generic_input_title = [bool](Get-ObjectValue -Object $profile -Name "generic_input_title")
+      naming_strategy = $strategy
+      naming_evidence_terms = (@($evidenceTerms) -join "; ")
       top_entities = (@($topEntities) -join "; ")
       top_countries = (@($countryTerms) -join "; ")
       dominant_frame = (@($dominantFrame) -join "; ")
       top_article_titles = (@($topArticleTitles) -join " | ")
-      reason_for_title = if ($oldTitle -ne $newTitle) { "Rewritten from validated evidence: actors/geography/frame outweighed old cluster label." } else { "Current title still matched validated evidence." }
+      reason_for_title = if ($oldTitle -ne $newTitle) { "Rewritten from validated evidence: actors/geography/frame outweighed old cluster label." } elseif ($strategy -eq "unresolved_generic_title") { "Generic title could not be rewritten because retained evidence lacked clear title terms." } else { "Current title still matched validated evidence." }
     }
   }
 
