@@ -60,6 +60,31 @@ $summarizerFunctionText = ($summarizerAst.FindAll({ param($node) $node -is [Syst
   }) -join "`n`n"
 . ([scriptblock]::Create($summarizerFunctionText))
 
+$fastProfile = Get-ReportProfileDefaults -Profile Fast
+Assert-True -Condition ($fastProfile["OllamaModel"] -eq "phi3") -Message "Fast profile should default to phi3."
+Assert-True -Condition ($fastProfile["MaxQualityRecords"] -eq 20) -Message "Fast profile should cap quality records at 20."
+Assert-True -Condition ($fastProfile["OllamaTimeoutSec"] -eq 180) -Message "Fast profile should keep the short Ollama timeout."
+
+$mediumProfile = Get-ReportProfileDefaults -Profile Medium
+Assert-True -Condition ($mediumProfile["OllamaModel"] -eq "llama3.1:8b") -Message "Medium profile should default to llama3.1:8b."
+Assert-True -Condition ([bool]$mediumProfile["UseExpandedSources"]) -Message "Medium profile should enable expanded sources."
+Assert-True -Condition ($mediumProfile["MaxTotalRecords"] -eq 35) -Message "Medium profile should match the recommended total-record budget."
+Assert-True -Condition ($mediumProfile["LocalAiFinalOutputTokens"] -eq 5500) -Message "Medium profile should match the recommended final output budget."
+
+$longProfile = Get-ReportProfileDefaults -Profile Long
+Assert-True -Condition ([bool]$longProfile["UseMetadataSources"]) -Message "Long profile should enable metadata sources."
+Assert-True -Condition ($longProfile["MaxQualityRecords"] -eq 30) -Message "Long profile should expand the quality-record budget."
+Assert-True -Condition ($longProfile["LocalAiFinalOutputTokens"] -eq 6500) -Message "Long profile should expand final output tokens."
+
+Assert-True -Condition ((Get-EffectiveReportProfile -FastMode $true -RequestedProfile "") -eq "Fast") -Message "-Fast should map to the Fast profile."
+$profileConflictThrown = $false
+try {
+  Get-EffectiveReportProfile -FastMode $true -RequestedProfile "Medium" | Out-Null
+}
+catch {
+  $profileConflictThrown = $true
+}
+Assert-True -Condition $profileConflictThrown -Message "-Fast should reject conflicting profile names."
 $story = [pscustomobject][ordered]@{
   narrative = "Iran Diplomacy and Gulf Energy Risk"
   importance = "Very High"
@@ -369,6 +394,10 @@ $bodyRejectedValidation = Test-FinalNarrativeIntegrity `
   -AnalysisJson $rejectedStoryValidationAnalysis `
   -FinalMarkdown "# 1. Executive Summary`nConsumer spending and retail outlook returned as an active story. The rest of this sentence pads the section so the failure comes from rejected-story validation rather than section length validation.`n`n# 2. Top Story Today`nStory 1: Active validated story. The body contains enough evidence-focused text to pass the length guard without relying on appendix metadata or short-section behavior.`n`n# 9. Appendix`n"
 Assert-True -Condition (-not [bool]$bodyRejectedValidation.passed) -Message "Rejected story in report body did not fail validation."
+$historicalNotRetainedValidation = Test-FinalNarrativeIntegrity `
+  -AnalysisJson $rejectedStoryValidationAnalysis `
+  -FinalMarkdown "# 1. Executive Summary`nValidated summary text explains the retained report body without promoting rejected narrative labels. It contains enough detail to pass the length guard and focuses on active evidence only.`n`n# 2. Top Story Today`nStory 1: Active validated story. The body contains enough evidence-focused text to pass the length guard without using rejected narrative labels as active stories.`n`n# 4. Historical Source Behavior Comparison`n`n## What Changed Since Yesterday`n`n- Declining / not retained narratives: Consumer spending and retail outlook`n`n| Status | Narrative | Note |`n| --- | --- | --- |`n| Fading / not retained | Consumer spending and retail outlook | Present in the prior archive but not retained as a validated or emerging narrative today. |`n`n# 9. Appendix`n"
+Assert-True -Condition ([bool]$historicalNotRetainedValidation.passed) -Message "Historical not-retained narrative mention caused a false rejected-story validation failure."
 
 $fedMisclassified = [pscustomobject][ordered]@{
   title = "Fed Beige Book shows consumers pulling back as inflation pressures remain"
