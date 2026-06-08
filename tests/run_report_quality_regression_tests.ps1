@@ -204,6 +204,20 @@ Assert-Matches -Text $tables -Pattern "Iran Diplomacy and Gulf Energy Risk" -Mes
 Assert-Matches -Text $tables -Pattern "(?im)^#\s*6\.\s*Coverage Density and Source Comparison\b" -Message "Coverage Density section missing from programmatic tables."
 Assert-Matches -Text $tables -Pattern "(?im)^#\s*7\.\s*Topic and Entity Intelligence\b" -Message "Topic and Entity Intelligence section missing from programmatic tables."
 Assert-Matches -Text $tables -Pattern "Iran Nuclear Diplomacy" -Message "Topic Intelligence did not include the validated fixture topic."
+Assert-Matches -Text $tables -Pattern "(?im)^#\s*Evidence Trace Map\b" -Message "Evidence Trace Map section missing from programmatic tables."
+Assert-Matches -Text $tables -Pattern "Key development" -Message "Evidence Trace Map did not include key-development trace rows."
+Assert-Matches -Text $tables -Pattern "Source-group framing" -Message "Evidence Trace Map did not include source-group framing trace rows."
+Assert-Matches -Text $tables -Pattern "Why it matters" -Message "Evidence Trace Map did not include why-it-matters trace rows."
+Assert-Matches -Text $tables -Pattern "Iran and U.S. negotiators resume nuclear talks" -Message "Evidence Trace Map did not reference supporting Reuters evidence."
+$traceRows = @(New-EvidenceTraceMapRows -AnalysisJson $analysis)
+Assert-True -Condition ($traceRows.Count -gt 0) -Message "Evidence Trace Map rows were not generated."
+$traceDebugPath = Join-Path -Path ([System.IO.Path]::GetTempPath()) -ChildPath "media_intelligence_trace_map_regression.csv"
+Remove-Item -LiteralPath $traceDebugPath -Force -ErrorAction SilentlyContinue
+Write-EvidenceTraceMapDebug -Rows @($traceRows) -Path $traceDebugPath
+$traceDebugRows = @(Import-Csv -LiteralPath $traceDebugPath)
+Remove-Item -LiteralPath $traceDebugPath -Force -ErrorAction SilentlyContinue
+Assert-True -Condition ($traceDebugRows.Count -gt 0) -Message "Evidence Trace Map debug CSV was empty."
+Assert-Matches -Text ([string]$traceDebugRows[0].PSObject.Properties.Name) -Pattern "report_claim" -Message "Evidence Trace Map debug CSV did not include report_claim column."
 
 $lifecycleArchive = Join-Path -Path ([System.IO.Path]::GetTempPath()) -ChildPath ("media_intelligence_lifecycle_" + [guid]::NewGuid().ToString("N"))
 function Write-LifecycleArchiveJson {
