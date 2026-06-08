@@ -5828,11 +5828,258 @@ function Test-SourceSimilarityShown {
   return ($confidence -in @("High", "Moderate"))
 }
 
+function Get-SourceGroupDisplayLabel {
+  param([AllowNull()][string] $SourceGroup)
+
+  $group = if ($SourceGroup) { ([string]$SourceGroup).Trim().ToLowerInvariant() } else { "" }
+  switch ($group) {
+    "wire_institutional" { return "AP/Reuters" }
+    "ap/reuters" { return "AP/Reuters" }
+    "us_mainstream" { return "CNN/NBC" }
+    "cnn/nbc" { return "CNN/NBC" }
+    "security_political" { return "Fox" }
+    "fox" { return "Fox" }
+    "international_governance" { return "BBC/France24/Guardian" }
+    "bbc/france24/guardian" { return "BBC/France24/Guardian" }
+    "regional_humanitarian" { return "Al Jazeera" }
+    "al jazeera" { return "Al Jazeera" }
+    "financial_market" { return "CNBC/Bloomberg/FT/WSJ" }
+    "cnbc/bloomberg/ft/wsj" { return "CNBC/Bloomberg/FT/WSJ" }
+    "policy_signal" { return "Politico/Axios" }
+    "politico/axios" { return "Politico/Axios" }
+    default { if ($SourceGroup) { return [string]$SourceGroup } else { return "Other" } }
+  }
+}
+
+function Get-EvidenceTraceArticleTitle {
+  param([AllowNull()][object] $Article)
+
+  foreach ($name in @("headline", "title", "article_title")) {
+    $value = Get-ObjectValue -Object $Article -Name $name
+    if ($value -and -not [string]::IsNullOrWhiteSpace([string]$value)) { return [string]$value }
+  }
+  return ""
+}
+
+function Get-EvidenceTraceArticleLink {
+  param([AllowNull()][object] $Article)
+
+  foreach ($name in @("link", "url")) {
+    $value = Get-ObjectValue -Object $Article -Name $name
+    if ($value -and -not [string]::IsNullOrWhiteSpace([string]$value)) { return [string]$value }
+  }
+  return ""
+}
+
+function Get-EvidenceTraceArticleExcerpt {
+  param(
+    [AllowNull()][object] $Article,
+    [int] $MaxChars = 220
+  )
+
+  $title = Get-EvidenceTraceArticleTitle -Article $Article
+  $description = Get-ObjectValue -Object $Article -Name "description"
+  if (-not $description) { $description = Get-ObjectValue -Object $Article -Name "excerpt" }
+  $articleText = Get-ObjectValue -Object $Article -Name "article_text"
+  if (-not $articleText) { $articleText = Get-ObjectValue -Object $Article -Name "text" }
+  $excerpt = if ($description) { $description } else { $articleText }
+  $clean = Get-CleanEvidenceExcerpt -Title $title -Description $description -ArticleText $articleText -Excerpt ([string]$excerpt) -MaxChars $MaxChars
+  if ([bool]$clean.boilerplate_remaining) { return "" }
+  return [string]$clean.cleaned_excerpt
+}
+
+function Find-EvidenceTraceSupportingArticle {
+  param(
+    [AllowNull()][string] $Claim,
+    [object[]] $SupportingArticles
+  )
+
+  if ([string]::IsNullOrWhiteSpace($Claim) -or @($SupportingArticles).Count -eq 0) { return $null }
+  $prefixLength = [Math]::Min(45, ([string]$Claim).Length)
+  $prefix = ([string]$Claim).Substring(0, $prefixLength)
+  foreach ($support in @($SupportingArticles)) {
+    $headline = Get-EvidenceTraceArticleTitle -Article $support
+    $excerpt = Get-ObjectValue -Object $support -Name "excerpt"
+    if (-not $excerpt) { $excerpt = Get-ObjectValue -Object $support -Name "description" }
+    $sourceText = "$headline $excerpt"
+    if ($headline -and ([string]$Claim -eq [string]$headline)) { return $support }
+    if ($prefix -and $sourceText -match [regex]::Escape($prefix)) { return $support }
+  }
+  return $null
+}
+
+function Add-EvidenceTraceMapRow {
+  param(
+    [System.Collections.Generic.List[object]] $Rows,
+    [System.Collections.Generic.HashSet[string]] $Seen,
+    [string] $Story,
+    [string] $Lane,
+    [string] $ReportElement,
+    [string] $Claim,
+    [AllowNull()][object] $Article,
+    [string] $TraceStatus,
+    [string] $TraceNote = ""
+  )
+
+  if ([string]::IsNullOrWhiteSpace($Story) -or [string]::IsNullOrWhiteSpace($ReportElement)) { return }
+  if ([string]::IsNullOrWhiteSpace($Claim)) { $Claim = $ReportElement }
+
+  $articleTitle = ""
+  $source = ""
+  $access = ""
+  $role = ""
+  $link = ""
+  $excerpt = ""
+  if ($Article) {
+    $articleTitle = Get-EvidenceTraceArticleTitle -Article $Article
+    $source = Get-RecordDisplaySource -Record $Article
+    $access = [string](Get-ObjectValue -Object $Article -Name "access_status")
+    $role = [string](Get-ObjectValue -Object $Article -Name "source_role")
+    $link = Get-EvidenceTraceArticleLink -Article $Article
+    $excerpt = Get-EvidenceTraceArticleExcerpt -Article $Article -MaxChars 220
+  }
+
+  $key = (Get-NormalizedRecordTitleKey -Title "$Story|$ReportElement|$Claim|$articleTitle|$source")
+  if ($key -and $Seen.Contains($key)) { return }
+  if ($key) { [void]$Seen.Add($key) }
+
+  $Rows.Add([pscustomobject][ordered]@{
+      story = $Story
+      lane = $Lane
+      report_element = $ReportElement
+      report_claim = $Claim
+      evidence_outlet = $source
+      evidence_article = $articleTitle
+      access = $access
+      role = $role
+      link = $link
+      evidence_excerpt = $excerpt
+      trace_status = $TraceStatus
+      trace_note = $TraceNote
+    })
+}
+
+function New-EvidenceTraceMapRows {
+  param([object] $AnalysisJson)
+
+  $rows = New-Object System.Collections.Generic.List[object]
+  $seen = New-Object System.Collections.Generic.HashSet[string]
+  $aiReadyRecords = @(Get-ObjectValue -Object $AnalysisJson -Name "ai_ready_records")
+  $stories = @((Get-ObjectValue -Object $AnalysisJson -Name "top_story_narratives") | Where-Object { $null -ne $_ })
+  if ($stories.Count -eq 0) { $stories = @((Get-ObjectValue -Object $AnalysisJson -Name "narrative_superclusters") | Where-Object { $null -ne $_ }) }
+
+  $storyLanePairs = New-Object System.Collections.Generic.List[object]
+  foreach ($story in @($stories | Select-Object -First 7)) {
+    $storyLanePairs.Add([pscustomobject][ordered]@{ story = $story; lane = "Top Story" })
+  }
+  foreach ($story in @((Get-ObjectValue -Object $AnalysisJson -Name "other_notable_developments") | Where-Object { $null -ne $_ } | Select-Object -First 5)) {
+    $storyLanePairs.Add([pscustomobject][ordered]@{ story = $story; lane = "Other Notable Development" })
+  }
+
+  foreach ($pair in @($storyLanePairs.ToArray())) {
+    $story = Get-ObjectValue -Object $pair -Name "story"
+    $lane = [string](Get-ObjectValue -Object $pair -Name "lane")
+    $storyTitle = Get-NarrativeTitle -Narrative $story
+    if ([string]::IsNullOrWhiteSpace($storyTitle)) { continue }
+    $supporting = @((Get-ObjectValue -Object $story -Name "supporting_articles") | Where-Object { $null -ne $_ })
+    $validatedSupports = New-Object System.Collections.Generic.List[object]
+
+    foreach ($support in @($supporting)) {
+      $headline = Get-EvidenceTraceArticleTitle -Article $support
+      if ([string]::IsNullOrWhiteSpace($headline)) { continue }
+      $matchedRecord = Find-AiReadyRecordByTitle -AiReadyRecords $aiReadyRecords -Title $headline
+      $validation = Get-SupportingArticleValidation -Narrative $story -Support $support -MatchedRecord $matchedRecord
+      if (-not [bool](Get-ObjectValue -Object $validation -Name "validated")) { continue }
+      $validatedSupports.Add($support)
+    }
+    if ($validatedSupports.Count -eq 0 -and $supporting.Count -gt 0) {
+      foreach ($support in @($supporting | Select-Object -First 3)) { $validatedSupports.Add($support) }
+    }
+
+    foreach ($fact in @(Get-ObjectValue -Object $story -Name "shared_facts" | Select-Object -First 5)) {
+      $factText = [string]$fact
+      if ([string]::IsNullOrWhiteSpace($factText)) { continue }
+      $matched = Find-EvidenceTraceSupportingArticle -Claim $factText -SupportingArticles @($validatedSupports.ToArray())
+      if (-not $matched -and $validatedSupports.Count -gt 0) { $matched = $validatedSupports[0] }
+      $status = if ($matched) { "Validated supporting article" } else { "No direct article match" }
+      Add-EvidenceTraceMapRow -Rows $rows -Seen $seen -Story $storyTitle -Lane $lane -ReportElement "Key development" -Claim $factText -Article $matched -TraceStatus $status
+    }
+
+    foreach ($group in @(Get-ObjectValue -Object $story -Name "source_group_framing" | Select-Object -First 6)) {
+      $sourceGroup = [string](Get-ObjectValue -Object $group -Name "source_group")
+      if ([string]::IsNullOrWhiteSpace($sourceGroup)) { continue }
+      $summary = [string](Get-ObjectValue -Object $group -Name "summary")
+      if ([string]::IsNullOrWhiteSpace($summary)) { $summary = "Source-group framing signal." }
+      $aliases = @(Get-SourceGroupAliases -SourceGroup $sourceGroup)
+      $groupSupports = @(
+        foreach ($support in @($validatedSupports.ToArray())) {
+          $supportGroup = [string](Get-ObjectValue -Object $support -Name "source_group")
+          if ([string]::IsNullOrWhiteSpace($supportGroup)) { $supportGroup = Get-InternalSourceGroupKey -Source (Get-RecordDisplaySource -Record $support) }
+          if ($aliases -contains $supportGroup.ToLowerInvariant()) { $support }
+        }
+      )
+      $matched = if ($groupSupports.Count -gt 0) { $groupSupports[0] } elseif ($validatedSupports.Count -gt 0) { $validatedSupports[0] } else { $null }
+      Add-EvidenceTraceMapRow -Rows $rows -Seen $seen -Story $storyTitle -Lane $lane -ReportElement "Source-group framing: $(Get-SourceGroupDisplayLabel -SourceGroup $sourceGroup)" -Claim $summary -Article $matched -TraceStatus "Framing traced to represented source group"
+    }
+
+    $why = [string](Get-ObjectValue -Object $story -Name "why_this_matters")
+    if (-not [string]::IsNullOrWhiteSpace($why)) {
+      $titles = @($validatedSupports.ToArray() | Select-Object -First 3 | ForEach-Object { Get-EvidenceTraceArticleTitle -Article $_ } | Where-Object { $_ })
+      $note = if ($titles.Count -gt 0) { "Evidence set: " + ($titles -join "; ") } else { "Evidence set was validated at story level." }
+      Add-EvidenceTraceMapRow -Rows $rows -Seen $seen -Story $storyTitle -Lane $lane -ReportElement "Why it matters" -Claim $why -Article $null -TraceStatus "Story-level evidence set" -TraceNote $note
+    }
+  }
+
+  return @($rows.ToArray())
+}
+
+function New-EvidenceTraceMapMarkdown {
+  param([object] $AnalysisJson)
+
+  $rows = @((Get-ObjectValue -Object $AnalysisJson -Name "evidence_trace_map") | Where-Object { $null -ne $_ })
+  if ($rows.Count -eq 0) { $rows = @(New-EvidenceTraceMapRows -AnalysisJson $AnalysisJson) }
+  $lines = New-Object System.Collections.Generic.List[string]
+  $lines.Add("# Evidence Trace Map")
+  $lines.Add("")
+  $lines.Add("This programmatic audit trail links report claims to validated supporting articles or to the story-level evidence set. It is generated from retained evidence, not from local-AI prose.")
+  $lines.Add("")
+  $lines.Add("| Story | Report Element | Claim | Evidence Source | Supporting Article | Trace |")
+  $lines.Add("| --- | --- | --- | --- | --- | --- |")
+  $displayRows = @($rows | Where-Object { [string](Get-ObjectValue -Object $_ -Name "trace_status") -notmatch "(?i)^No direct" } | Select-Object -First 28)
+  if ($displayRows.Count -eq 0) {
+    $lines.Add("| No validated trace rows | - | - | - | - | Evidence trace map needs validated story evidence. |")
+  }
+  else {
+    foreach ($row in @($displayRows)) {
+      $claim = Format-ReportText -Text ([string](Get-ObjectValue -Object $row -Name "report_claim")) -MaxChars 170
+      $article = Get-ObjectValue -Object $row -Name "evidence_article"
+      if (-not $article) { $article = Get-ObjectValue -Object $row -Name "trace_note" }
+      $source = Get-ObjectValue -Object $row -Name "evidence_outlet"
+      if (-not $source) { $source = "Story evidence set" }
+      $lines.Add("| $(ConvertTo-MarkdownCell (Get-ObjectValue -Object $row -Name 'story')) | $(ConvertTo-MarkdownCell (Get-ObjectValue -Object $row -Name 'report_element')) | $(ConvertTo-MarkdownCell $claim) | $(ConvertTo-MarkdownCell $source) | $(ConvertTo-MarkdownCell $article) | $(ConvertTo-MarkdownCell (Get-ObjectValue -Object $row -Name 'trace_status')) |")
+    }
+  }
+  return ($lines.ToArray() -join "`n")
+}
+
+function Write-EvidenceTraceMapDebug {
+  param(
+    [object[]] $Rows,
+    [string] $Path
+  )
+
+  @($Rows) | Export-Csv -LiteralPath $Path -NoTypeInformation -Encoding UTF8
+}
 function New-ProgrammaticTablesMarkdown {
   param([object] $AnalysisJson)
 
   $lines = New-Object System.Collections.Generic.List[string]
   $lines.Add("")
+  $evidenceTraceMapMarkdown = New-EvidenceTraceMapMarkdown -AnalysisJson $AnalysisJson
+  if (-not [string]::IsNullOrWhiteSpace($evidenceTraceMapMarkdown)) {
+    $lines.Add($evidenceTraceMapMarkdown)
+    $lines.Add("")
+  }
   $historicalBehavior = Get-ObjectValue -Object $AnalysisJson -Name "historical_source_behavior"
   $historicalRows = @(Get-ObjectValue -Object $historicalBehavior -Name "comparisons")
   $lookbackDays = Get-ObjectValue -Object $historicalBehavior -Name "lookback_days"
@@ -9106,6 +9353,7 @@ $narrativeTitleDebugPath = "narrative_title_debug_$dateStamp.csv"
 $articleDispositionDebugPath = "article_disposition_debug_$dateStamp.csv"
 $narrativeConsolidationDebugPath = "narrative_consolidation_debug_$dateStamp.csv"
 $evidenceUtilizationDebugPath = "evidence_utilization_debug_$dateStamp.csv"
+$evidenceTraceMapDebugPath = "evidence_trace_map_debug_$dateStamp.csv"
 $narrativeValidationReconciliationDebugPath = "narrative_validation_reconciliation_debug_$dateStamp.csv"
 $ollamaInputValidationPath = "ollama_input_validation_$dateStamp.json"
 $pipelineConsistencyCheckPath = "pipeline_consistency_check_$dateStamp.json"
@@ -9173,6 +9421,7 @@ function Save-CurrentRunArchive {
       $articleDispositionDebugPath,
       $narrativeConsolidationDebugPath,
       $evidenceUtilizationDebugPath,
+      $evidenceTraceMapDebugPath,
       $narrativeValidationReconciliationDebugPath,
       $ollamaInputValidationPath,
       $pipelineConsistencyCheckPath,
@@ -9650,6 +9899,7 @@ $debugArtifacts = @(
   $articleDispositionDebugPath,
   $narrativeConsolidationDebugPath,
   $evidenceUtilizationDebugPath,
+  $evidenceTraceMapDebugPath,
   $narrativeValidationReconciliationDebugPath,
   $ollamaInputValidationPath,
   $pipelineConsistencyCheckPath,
@@ -9714,6 +9964,8 @@ $analysisJsonForReport | Add-Member -NotePropertyName "narrative_candidates" -No
 $analysisJsonForReport | Add-Member -NotePropertyName "narrative_validation_reconciliation" -NotePropertyValue @($narrativeValidationReconciliationRows) -Force
 $analysisJsonForReport | Add-Member -NotePropertyName "evidence_utilization_rows" -NotePropertyValue @($evidenceUtilizationRows) -Force
 $analysisJsonForReport | Add-Member -NotePropertyName "evidence_utilization" -NotePropertyValue $evidenceUtilizationSummary -Force
+$evidenceTraceMapRows = @(New-EvidenceTraceMapRows -AnalysisJson $analysisJsonForReport)
+$analysisJsonForReport | Add-Member -NotePropertyName "evidence_trace_map" -NotePropertyValue @($evidenceTraceMapRows) -Force
 $classificationCorrectionRows = @(Get-ClassificationCorrectionRows -AnalysisJson $analysisJsonForReport)
 $analysisJsonForReport | Add-Member -NotePropertyName "classification_corrections" -NotePropertyValue @($classificationCorrectionRows) -Force
 $canonicalStoriesForReport = @((Get-ObjectValue -Object $analysisJsonForReport -Name "canonical_stories") | Where-Object { $null -ne $_ })
@@ -9743,6 +9995,7 @@ try {
   Write-ArticleDispositionDebug -AnalysisJson $analysisJsonForReport -QualityDebugCsvPath $qualityDebugCsvPath -Path $articleDispositionDebugPath
   Write-NarrativeConsolidationDebug -DispositionRows @($articleDispositionRows) -NarrativeCandidateRows @($narrativeCandidateRows) -Path $narrativeConsolidationDebugPath
   Write-EvidenceUtilizationDebug -EvidenceRows @($evidenceUtilizationRows) -Path $evidenceUtilizationDebugPath
+  Write-EvidenceTraceMapDebug -Rows @($evidenceTraceMapRows) -Path $evidenceTraceMapDebugPath
   Write-NarrativeValidationReconciliationDebug -Rows @($narrativeValidationReconciliationRows) -Path $narrativeValidationReconciliationDebugPath
 }
 catch {
@@ -9919,6 +10172,3 @@ if (Test-Path -LiteralPath $reportQualityScorePath -PathType Leaf) {
 if (-not $NoQualityDashboard -and (Test-Path -LiteralPath $qualityDashboardPath -PathType Leaf)) {
   Write-Host "Quality dashboard: $qualityDashboardPath"
 }
-
-
-

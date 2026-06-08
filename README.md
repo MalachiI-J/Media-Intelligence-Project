@@ -69,6 +69,16 @@ uv run python -m unittest discover -s tests -p "test_*.py"
 
 The Python regression test checks the pre-AI quality layer against a small fixture dataset. The PowerShell regression test checks report repair, required sections, programmatic tables, and appendix boilerplate filtering.
 
+## Evidence Trace Map
+
+Daily reports now include a programmatic **Evidence Trace Map** between the AI-written framing section and the historical behavior section. It links report claims back to retained evidence:
+
+- key developments -> validated supporting article
+- source-group framing -> represented outlet/source-group evidence
+- why-it-matters claims -> validated story evidence set
+
+When `-KeepDebugFiles` is enabled, inspect `evidence_trace_map_debug_YYYY-MM-DD.csv` for the full trace rows, including claim text, source article, outlet, access, role, link, excerpt, and trace status.
+
 ## Daily Change Comparison
 
 Daily reports now include a programmatic **What Changed Since Yesterday** subsection inside the historical behavior section when a prior archive is available. It compares today's retained narratives against the previous archived report and highlights:
