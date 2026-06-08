@@ -867,6 +867,37 @@ function Test-AnalysisBodyIncomplete {
     return $false
 }
 
+function Normalize-IntelligenceBriefSectionHeadings {
+    param([AllowNull()][string] $Text)
+
+    if ([string]::IsNullOrWhiteSpace($Text)) {
+        return $Text
+    }
+
+    $normalized = $Text
+    $normalized = [regex]::Replace(
+        $normalized,
+        "(?im)^\s*#{1,6}\s*(?:Story\s+|Section\s*)?3\s*[:.)-]\s*Cross-Source\s+Framing\s*&\s*Narrative\s+Analysis\s*$",
+        "# 3. Cross-Source Framing & Narrative Analysis"
+    )
+    $normalized = [regex]::Replace(
+        $normalized,
+        "(?im)^\s*#{1,6}\s*Cross-Source\s+Framing\s*&\s*Narrative\s+Analysis\s*$",
+        "# 3. Cross-Source Framing & Narrative Analysis"
+    )
+    $normalized = [regex]::Replace(
+        $normalized,
+        "(?im)^\s*#{1,6}\s*(?:Story\s+|Section\s*)?(?:6|8)\s*[:.)-]\s*Neutral\s+Combined\s+Summary\s*$",
+        "# 8. Neutral Combined Summary"
+    )
+    $normalized = [regex]::Replace(
+        $normalized,
+        "(?im)^\s*#{1,6}\s*Neutral\s+Combined\s+Summary\s*$",
+        "# 8. Neutral Combined Summary"
+    )
+
+    return $normalized.Trim()
+}
 function Remove-GeneratedAppendixSection {
     param([AllowNull()][string] $Text)
 
@@ -2365,6 +2396,7 @@ if ($Offline) {
         -SummaryStyle $Style
 
     if ($Style -eq "IntelligenceBrief") {
+        $summary = Normalize-IntelligenceBriefSectionHeadings -Text $summary
         $summary = Remove-GeneratedAppendixSection -Text $summary
         if ((Test-PromptInstructionLeak -Text $summary) -or (Test-AnalysisBodyIncomplete -Text $summary)) {
             $summary = Get-FallbackForPromptLeak `
@@ -2580,6 +2612,7 @@ $($compactSummaries -join "`n`n---`n`n")
     }
 
     if ($Style -eq "IntelligenceBrief") {
+        $summary = Normalize-IntelligenceBriefSectionHeadings -Text $summary
         $summary = Remove-GeneratedAppendixSection -Text $summary
         if ((Test-PromptInstructionLeak -Text $summary) -or (Test-AnalysisBodyIncomplete -Text $summary)) {
             $summary = Get-FallbackForPromptLeak `
@@ -2665,6 +2698,7 @@ $($chunkSummaries -join "`n`n---`n`n")
 }
 
 if ($Style -eq "IntelligenceBrief") {
+    $summary = Normalize-IntelligenceBriefSectionHeadings -Text $summary
     $summary = Remove-GeneratedAppendixSection -Text $summary
     if ((Test-PromptInstructionLeak -Text $summary) -or (Test-AnalysisBodyIncomplete -Text $summary)) {
         $summary = Get-FallbackForPromptLeak `

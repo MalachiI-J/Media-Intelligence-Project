@@ -81,6 +81,18 @@ Daily reports now include a programmatic **What Changed Since Yesterday** subsec
 
 The comparison uses `NewsArchive\YYYY-MM-DD\daily_news_intelligence_YYYY-MM-DD.json`. If yesterday is missing, the workflow uses the latest prior archive within seven days and notes that in the report.
 
+## Narrative Lifecycle Tracking
+
+Daily reports also include a **Narrative Lifecycle** table inside **What Changed Since Yesterday** when archived daily intelligence JSON files are available. It compares today's retained narratives against the last 30 days of `NewsArchive` data and labels each narrative as:
+
+- `New`
+- `Continuing`
+- `Escalating`
+- `Reappearing`
+- `Fading / not retained`
+
+This helps distinguish a genuinely new story from a continuing story that gained intensity, disappeared yesterday, or dropped out of today's validated narrative set.
+
 ## Narrative Naming Engine
 
 Narrative names are generated from validated evidence before the report is sent to Ollama. The naming engine uses recurring entities, topic categories, frame tags, and high-signal keywords to prefer specific story titles over broad buckets.
