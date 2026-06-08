@@ -1,4 +1,4 @@
-[CmdletBinding()]
+﻿[CmdletBinding()]
 param(
   [datetime] $ReportDate = (Get-Date).Date,
 
@@ -844,6 +844,8 @@ function Get-EmergingSignalsFromOrphans {
     foreach ($row in @($OrphanRows)) {
       $score = Get-ObjectNumber -Object $row -Names @("relevance_score")
       $reason = [string](Get-ObjectValue -Object $row -Name "reason_orphaned")
+      $title = [string](Get-ObjectValue -Object $row -Name "article_title")
+      if (Test-PromotionMetadataLeakageTitle -Title $title) { continue }
       if ($score -lt 30) { continue }
       if ($reason -match "(?i)hard junk|boilerplate|low category confidence|duplicate|stale") { continue }
       $row
@@ -3346,6 +3348,14 @@ function New-ReportQualityScore {
     $evidenceUtilizationRows = @(Get-EvidenceUtilizationRows -AnalysisJson $AnalysisJson -ArticleDispositionRows $articleDispositionRows -NarrativeCandidateRows $narrativeCandidateRows)
   }
   $evidenceUtilizationSummary = Get-EvidenceUtilizationSummary -Rows $evidenceUtilizationRows
+  $watchlistNarratives = @((Get-ObjectValue -Object $AnalysisJson -Name "watchlist_narratives") | Where-Object { $null -ne $_ })
+  if ($watchlistNarratives.Count -eq 0) {
+    $watchlistNarratives = @(New-EvidencePromotionWatchlist -AnalysisJson $AnalysisJson -ArticleDispositionRows @($articleDispositionRows) -NarrativeCandidateRows @($narrativeCandidateRows) -EvidenceUtilizationRows @($evidenceUtilizationRows) -Limit 5)
+  }
+  $evidencePromotionSummary = Get-ObjectValue -Object $AnalysisJson -Name "evidence_promotion"
+  if ($null -eq $evidencePromotionSummary) {
+    $evidencePromotionSummary = Get-EvidencePromotionSummary -WatchlistNarratives @($watchlistNarratives) -EvidenceUtilizationRows @($evidenceUtilizationRows)
+  }
 
   $recordsLoaded = if ($preAiSummary) { [int](Get-ObjectNumber -Object $preAiSummary -Names @("records_loaded")) } else { 0 }
   if ($recordsLoaded -eq 0 -and $sourceCoverage.Count -gt 0) {
@@ -3479,6 +3489,10 @@ function New-ReportQualityScore {
   $usedEvidenceCount = [int](Get-ObjectNumber -Object $evidenceUtilizationSummary -Names @("used_evidence_count"))
   $evidenceUtilizationRate = [double](Get-ObjectNumber -Object $evidenceUtilizationSummary -Names @("utilization_rate"))
   $evidenceUtilizationScore = if ($evidenceUtilizationRate -ge 80) { 100.0 } elseif ($evidenceUtilizationRate -ge 60) { 80.0 } elseif ($evidenceUtilizationRate -ge 40) { 50.0 } else { 20.0 }
+  $evidencePromotionTransparencyScore = [double](Get-ObjectNumber -Object $evidencePromotionSummary -Names @("evidence_promotion_transparency_score"))
+  if ($evidencePromotionTransparencyScore -le 0) { $evidencePromotionTransparencyScore = 0.0 }
+  $watchlistCandidateCount = [int](Get-ObjectNumber -Object $evidencePromotionSummary -Names @("watchlist_candidate_count"))
+  $promotionBlockerCount = [int](Get-ObjectNumber -Object $evidencePromotionSummary -Names @("promotion_blocker_count"))
   $rejectedAfterValidationRows = @($evidenceUtilizationRows | Where-Object { $_.final_lane -eq "Rejected After Validation" })
   $weakEvidenceTopStories = @($integrityRows | Where-Object {
       [bool]$_.is_top_story -and
@@ -3561,20 +3575,22 @@ function New-ReportQualityScore {
     [pscustomobject][ordered]@{ Component = "Historical Baseline Strength"; Score = [Math]::Round($historicalBaselineScore, 1); Status = Get-ScoreStatus $historicalBaselineScore; Detail = "$($historicalRows.Count) source baseline rows available." },
     [pscustomobject][ordered]@{ Component = "Article Disposition Clarity"; Score = [Math]::Round($articleDispositionClarityScore, 1); Status = Get-ScoreStatus $articleDispositionClarityScore; Detail = "$($dispositionRowsWithDecision.Count) of $($articleDispositionRows.Count) article(s) have final decisions and reasons." },
     [pscustomobject][ordered]@{ Component = "Narrative Promotion"; Score = [Math]::Round($narrativePromotionScore, 1); Status = Get-ScoreStatus $narrativePromotionScore; Detail = "$narrativePromotionScoreReason $($narrativeCandidateRows.Count) candidate narrative lane(s); $($promotedCandidates.Count) promoted; $($goodOrphanRows.Count) strong orphan(s) still monitoring." },
-    [pscustomobject][ordered]@{ Component = "Evidence Utilization"; Score = [Math]::Round($evidenceUtilizationScore, 1); Status = Get-ScoreStatus $evidenceUtilizationScore; Detail = "$evidenceUtilizationRate% of retained records were used in validated stories, other notable developments, emerging signals, or near-miss narratives." }
+    [pscustomobject][ordered]@{ Component = "Evidence Utilization"; Score = [Math]::Round($evidenceUtilizationScore, 1); Status = Get-ScoreStatus $evidenceUtilizationScore; Detail = "$evidenceUtilizationRate% of retained records were used in validated stories, other notable developments, emerging signals, or near-miss narratives." },
+    [pscustomobject][ordered]@{ Component = "Evidence Promotion Transparency"; Score = [Math]::Round($evidencePromotionTransparencyScore, 1); Status = Get-ScoreStatus $evidencePromotionTransparencyScore; Detail = "$watchlistCandidateCount watchlist candidate(s); $promotionBlockerCount blocker reason(s) recorded." }
   )
 
   $weights = @{
-    "Report Completeness" = 0.12
-    "Source Diversity" = 0.09
-    "Narrative Confidence" = 0.14
-    "Clustering Quality" = 0.14
-    "Boilerplate Removal" = 0.11
+    "Report Completeness" = 0.11
+    "Source Diversity" = 0.08
+    "Narrative Confidence" = 0.13
+    "Clustering Quality" = 0.13
+    "Boilerplate Removal" = 0.10
     "Topic Validation" = 0.08
     "Historical Baseline Strength" = 0.04
-    "Article Disposition Clarity" = 0.10
-    "Narrative Promotion" = 0.08
-    "Evidence Utilization" = 0.10
+    "Article Disposition Clarity" = 0.09
+    "Narrative Promotion" = 0.07
+    "Evidence Utilization" = 0.09
+    "Evidence Promotion Transparency" = 0.08
   }
   $overall = 0.0
   foreach ($component in @($components)) {
@@ -3781,6 +3797,13 @@ function New-QualityDashboardHtml {
   if ($null -eq $evidenceUtilizationSummary) {
     $evidenceUtilizationSummary = Get-EvidenceUtilizationSummary -Rows $evidenceUtilizationRows
   }
+  $watchlistNarratives = @((Get-ObjectValue -Object $finalReportStateForDashboard -Name "watchlist_narratives") | Where-Object { $null -ne $_ })
+  if ($watchlistNarratives.Count -eq 0) {
+    $watchlistNarratives = @((Get-ObjectValue -Object $AnalysisJson -Name "watchlist_narratives") | Where-Object { $null -ne $_ })
+  }
+  $evidencePromotionSummary = Get-ObjectValue -Object $finalReportStateForDashboard -Name "evidence_promotion"
+  if ($null -eq $evidencePromotionSummary) { $evidencePromotionSummary = Get-ObjectValue -Object $AnalysisJson -Name "evidence_promotion" }
+  if ($null -eq $evidencePromotionSummary) { $evidencePromotionSummary = Get-EvidencePromotionSummary -WatchlistNarratives @($watchlistNarratives) -EvidenceUtilizationRows @($evidenceUtilizationRows) }
   $narrativeAssembly = Get-ObjectValue -Object $AnalysisJson -Name "narrative_assembly"
   if ($null -eq $narrativeAssembly) {
     $pythonPreAiForAssembly = Get-ObjectValue -Object $AnalysisJson -Name "python_pre_ai_analysis"
@@ -3902,6 +3925,12 @@ function New-QualityDashboardHtml {
     [pscustomobject]@{ Label = "Sent To Ollama"; Value = $recordsSentToOllama; Note = "AI-ready evidence records" },
     [pscustomobject]@{ Label = "Quality Score"; Value = "$qualityScore/100"; Note = $qualityLabel },
     [pscustomobject]@{ Label = "Evidence Utilization"; Value = "$(Format-DashboardNumber $evidenceUtilizationRate)%"; Note = "$usedEvidenceCount of $retainedEvidenceCount retained record(s) used in validated/elevated lanes" },
+    [pscustomobject]@{ Label = "Watchlist Candidates"; Value = Get-ObjectValue -Object $evidencePromotionSummary -Name "watchlist_candidate_count"; Note = "Near-promotion or monitored narratives visible below Top Stories" },
+    [pscustomobject]@{ Label = "Near-Promotion Narratives"; Value = Get-ObjectValue -Object $evidencePromotionSummary -Name "near_promotion_count"; Note = "Candidates scoring 80+ readiness" },
+    [pscustomobject]@{ Label = "Avg Promotion Readiness"; Value = "$(Format-DashboardNumber (Get-ObjectValue -Object $evidencePromotionSummary -Name "average_promotion_readiness"))%"; Note = "Average readiness among watchlist candidates" },
+    [pscustomobject]@{ Label = "Promotion Blockers"; Value = Get-ObjectValue -Object $evidencePromotionSummary -Name "promotion_blocker_count"; Note = "Blocker instances across watchlist candidates" },
+    [pscustomobject]@{ Label = "Needs Corroboration"; Value = Get-ObjectValue -Object $evidencePromotionSummary -Name "items_requiring_corroboration"; Note = "Items blocked by source overlap or corroboration" },
+    [pscustomobject]@{ Label = "Needs Override"; Value = Get-ObjectValue -Object $evidencePromotionSummary -Name "items_requiring_category_override"; Note = "High-impact events requiring category override validation" },
     [pscustomobject]@{ Label = "Classification Avg"; Value = "$(Format-DashboardNumber $classificationConfidenceAverage)"; Note = "Average final classification confidence" },
     [pscustomobject]@{ Label = "Score Cap"; Value = if ($qualityScoreCapReason) { "Applied" } else { "None" }; Note = if ($qualityScoreCapReason) { $qualityScoreCapReason } else { "No evidence-thin score cap applied" } },
     [pscustomobject]@{ Label = "Used Top"; Value = Get-ObjectNumber -Object $evidenceUtilizationSummary -Names @("used_in_validated_stories"); Note = "Validated Top Story lane" },
@@ -3995,6 +4024,29 @@ function New-QualityDashboardHtml {
     }
   )
 
+  $watchlistDashboardRows = @(
+    foreach ($item in @($watchlistNarratives | Sort-Object @{ Expression = { [double](Get-ObjectValue -Object $_ -Name "promotion_readiness_score") }; Descending = $true } | Select-Object -First 20)) {
+      [pscustomobject][ordered]@{
+        Candidate = Get-ObjectValue -Object $item -Name "candidate_title"
+        Status = Get-ObjectValue -Object $item -Name "status"
+        Readiness = "$(Format-DashboardNumber (Get-ObjectValue -Object $item -Name "promotion_readiness_score"))%"
+        Articles = Get-ObjectValue -Object $item -Name "article_count"
+        Sources = Get-ObjectValue -Object $item -Name "source_count"
+        Blocker = Get-ObjectValue -Object $item -Name "promotion_blocker"
+        "Needed For Promotion" = Get-ObjectValue -Object $item -Name "needed_for_promotion"
+        "Recommended Action" = Get-ObjectValue -Object $item -Name "recommended_next_action"
+      }
+    }
+  )
+
+  $promotionBlockerRows = @(
+    foreach ($row in @(Get-ObjectValue -Object $evidencePromotionSummary -Name "blocker_summary")) {
+      [pscustomobject][ordered]@{
+        "Promotion Blocker" = Get-ObjectValue -Object $row -Name "promotion_blocker"
+        Count = Get-ObjectValue -Object $row -Name "count"
+      }
+    }
+  )
   $assemblyPoolRows = @(
     foreach ($record in @((Get-ObjectValue -Object $narrativeAssembly -Name "assembly_pool") | Select-Object -First 50)) {
       $entityObjects = @(Get-ObjectValue -Object $record -Name "entities")
@@ -4379,6 +4431,12 @@ function New-QualityDashboardHtml {
       $(New-DashboardTable -Headers @("Article", "Source", "Final Lane", "Reason", "Candidate Narrative", "Used In Report") -Rows $evidenceUtilizationDashboardRows)
     </section>
 
+    <section>
+      <h2>Evidence Promotion Engine</h2>
+      $(New-DashboardTable -Headers @("Candidate", "Status", "Readiness", "Articles", "Sources", "Blocker", "Needed For Promotion", "Recommended Action") -Rows $watchlistDashboardRows)
+      <h2>Promotion Blocker Summary</h2>
+      $(New-DashboardTable -Headers @("Promotion Blocker", "Count") -Rows $promotionBlockerRows)
+    </section>
     <section>
       <h2>Narrative Assembly Engine</h2>
       <h2>Assembly Pool</h2>
@@ -7977,6 +8035,7 @@ function Repair-AiBodyMarkdown {
   $text = Ensure-AiBodyRequiredSections -Markdown $text -AnalysisJson $AnalysisJson
   $text = Repair-AiTopStoryKeyDevelopments -Markdown $text -AnalysisJson $AnalysisJson
   $text = Insert-EmergingSignalsMarkdown -Markdown $text -AnalysisJson $AnalysisJson
+  $text = Insert-WatchlistMarkdown -Markdown $text -AnalysisJson $AnalysisJson
   return $text
 }
 
@@ -8204,6 +8263,8 @@ function Get-ArticleDispositionRows {
     if ($key) { $orphanMap[$key] = $orphan }
   }
 
+  $watchlistMap = Get-WatchlistArticleMap -WatchlistNarratives @((Get-ObjectValue -Object $AnalysisJson -Name "watchlist_narratives") | Where-Object { $null -ne $_ })
+
   $rows = New-Object System.Collections.Generic.List[object]
   $seen = @{}
   $index = 1
@@ -8261,7 +8322,12 @@ function Get-ArticleDispositionRows {
     $candidateGroup = ""
     $promoted = $false
 
-    if ($validatedMap.ContainsKey($key)) {
+    if (Test-PromotionMetadataLeakageTitle -Title $title -Url $url) {
+      $decision = "Rejected - Metadata Page"
+      $primaryReason = "Metadata/homepage/newsletter placeholder title"
+      $rejected = $true
+    }
+    elseif ($validatedMap.ContainsKey($key)) {
       $decision = "Used in Validated Story"
       $primaryReason = "Strong entity/topic overlap"
       $secondaryReasons.Add("Validated source evidence")
@@ -8320,6 +8386,13 @@ function Get-ArticleDispositionRows {
       $rejected = $true
     }
 
+    $watchlistItem = $null
+    if ($key -and $watchlistMap.ContainsKey($key)) { $watchlistItem = $watchlistMap[$key] }
+    $watchlistScore = if ($null -ne $watchlistItem) { Get-ObjectValue -Object $watchlistItem -Name "promotion_readiness_score" } else { "" }
+    $watchlistBlocker = if ($null -ne $watchlistItem) { Get-ObjectValue -Object $watchlistItem -Name "promotion_blocker" } else { "" }
+    $watchlistNeeded = if ($null -ne $watchlistItem) { Get-ObjectValue -Object $watchlistItem -Name "needed_for_promotion" } else { "" }
+    $watchlistStatus = if ($null -ne $watchlistItem) { Get-ObjectValue -Object $watchlistItem -Name "status" } else { "" }
+
     $rows.Add([pscustomobject][ordered]@{
         article_id = $index
         title = $title
@@ -8346,6 +8419,11 @@ function Get-ArticleDispositionRows {
         story_assigned = $storyAssigned
         candidate_group = $candidateGroup
         promoted_true_false = [bool]$promoted
+        promotion_readiness_score = $watchlistScore
+        promotion_blocker = $watchlistBlocker
+        needed_for_promotion = $watchlistNeeded
+        watchlist_candidate_true_false = [bool]($null -ne $watchlistItem)
+        watchlist_status = $watchlistStatus
       })
     $index++
   }
@@ -8756,6 +8834,404 @@ function Write-EvidenceUtilizationDebug {
   @($rows) | Export-Csv -LiteralPath $Path -NoTypeInformation -Encoding UTF8
 }
 
+function Test-PromotionMetadataLeakageTitle {
+  param(
+    [AllowNull()][string] $Title,
+    [AllowNull()][string] $Url = ""
+  )
+
+  $titleText = ([string]$Title).Trim()
+  $urlText = ([string]$Url).Trim()
+  if ([string]::IsNullOrWhiteSpace($titleText)) { return $true }
+
+  if ($titleText -match "(?i)^\s*(additionalTaxonomy|NBC News|Bloomberg|Untitled|null|none|metadata|homepage|newsletter|subscribe|cookie settings)\s*$") { return $true }
+  if ($titleText -match "(?i)\b(cookie settings|subscribe to continue|newsletter signup|homepage|additionalTaxonomy)\b") { return $true }
+  if ($urlText -match "(?i)/(newsletter|subscribe|cookies?|privacy|terms|account|help)(/|$)") { return $true }
+  return $false
+}
+
+function Test-WatchlistHighImpactEvent {
+  param([AllowNull()][string] $Text)
+
+  return ([string]$Text -match "(?i)\b(earthquake|tsunami|hurricane|flood|wildfire|terror attack|missile strike|drone strike|nato incident|border clash|ceasefire breakdown|assassination|mass casualty|airstrike|military jet|warship|spy|spying|espionage|deadlocked negotiations|ceasefire talks)\b")
+}
+
+function Get-WatchlistEventType {
+  param([AllowNull()][string] $Text)
+
+  $value = [string]$Text
+  if ($value -match "(?i)earthquake|tsunami|hurricane|flood|wildfire") { return "Disaster / Civil Protection" }
+  if ($value -match "(?i)terror attack|assassination|mass casualty") { return "Mass-Casualty / Security Event" }
+  if ($value -match "(?i)missile strike|drone strike|airstrike|nato incident|border clash|military jet|warship") { return "Military / Security Incident" }
+  if ($value -match "(?i)ceasefire breakdown|ceasefire talks|deadlocked negotiations|negotiations deadlocked|talks") { return "Diplomatic / Ceasefire Pressure" }
+  if ($value -match "(?i)spying|espionage|pentagon|intelligence") { return "Intelligence / National Security" }
+  if ($value -match "(?i)oil|gas|opec|hormuz|shipping|energy") { return "Energy / Market Risk" }
+  return "General Monitoring Signal"
+}
+
+function Test-WatchlistHighQualitySource {
+  param([AllowNull()][object] $Row)
+
+  $source = [string](Get-ObjectValue -Object $Row -Name "source")
+  $role = [string](Get-ObjectValue -Object $Row -Name "source_role")
+  if ($role -match "(?i)primary_grounding") { return $true }
+  return ($source -match "(?i)Reuters|AP News|Associated Press|BBC News|France24|CNN|NBC News|CNBC|Al Jazeera|Financial Times|Bloomberg|Wall Street Journal|Politico|Axios")
+}
+
+function Get-WatchlistArticleMap {
+  param([object[]] $WatchlistNarratives = @())
+
+  $map = @{}
+  foreach ($item in @($WatchlistNarratives)) {
+    foreach ($support in @(Get-ObjectValue -Object $item -Name "supporting_articles")) {
+      $title = [string](Get-ObjectValue -Object $support -Name "title")
+      if (-not $title) { $title = [string](Get-ObjectValue -Object $support -Name "headline") }
+      $key = Get-NormalizedRecordTitleKey -Title $title
+      if ($key -and -not $map.ContainsKey($key)) { $map[$key] = $item }
+    }
+  }
+  return $map
+}
+
+function Get-WatchlistNeededForPromotion {
+  param(
+    [string] $Blocker,
+    [bool] $HighImpactEvent = $false
+  )
+
+  switch -Regex ($Blocker) {
+    "single-source|insufficient corroboration" { return "Needs one additional corroborating source." }
+    "weak source overlap" { return "Needs one more record from a second source group." }
+    "category confidence" { if ($HighImpactEvent) { return "Needs override validation for high-impact disaster/security event." } return "Needs stronger category validation or a corrected category label." }
+    "topic/entity mismatch" { return "Needs stronger entity overlap with the candidate narrative." }
+    "metadata-only" { return "Needs full-text article evidence instead of metadata-only snippet." }
+    "stale" { return "Needs a fresher article inside the current report window." }
+    "insufficient relevance" { return "Needs higher-relevance evidence or additional corroborating context." }
+    "title identity" { return "Needs title identity validation from matching entities or event terms." }
+    "cluster contamination" { return "Needs cleaner cluster membership and fewer mismatched articles." }
+    default { return "Needs additional corroborating evidence before promotion." }
+  }
+}
+
+function New-EvidencePromotionWatchlist {
+  param(
+    [object] $AnalysisJson,
+    [object[]] $ArticleDispositionRows = @(),
+    [object[]] $NarrativeCandidateRows = @(),
+    [object[]] $EvidenceUtilizationRows = @(),
+    [int] $Limit = 5
+  )
+
+  if ($ArticleDispositionRows.Count -eq 0) { $ArticleDispositionRows = @(Get-ArticleDispositionRows -AnalysisJson $AnalysisJson) }
+  if ($NarrativeCandidateRows.Count -eq 0) { $NarrativeCandidateRows = @(Get-NarrativeCandidateRows -DispositionRows @($ArticleDispositionRows) -AnalysisJson $AnalysisJson) }
+  if ($EvidenceUtilizationRows.Count -eq 0) { $EvidenceUtilizationRows = @(Get-EvidenceUtilizationRows -AnalysisJson $AnalysisJson -ArticleDispositionRows @($ArticleDispositionRows) -NarrativeCandidateRows @($NarrativeCandidateRows)) }
+
+  $dispositionByTitle = @{}
+  foreach ($row in @($ArticleDispositionRows)) {
+    $key = Get-NormalizedRecordTitleKey -Title ([string](Get-ObjectValue -Object $row -Name "title"))
+    if ($key -and -not $dispositionByTitle.ContainsKey($key)) { $dispositionByTitle[$key] = $row }
+  }
+
+  $candidateLookup = @{}
+  foreach ($candidate in @($NarrativeCandidateRows)) {
+    $candidateName = [string](Get-ObjectValue -Object $candidate -Name "Candidate Narrative")
+    foreach ($key in @((Get-NormalizedClassificationLabel -Category $candidateName), (Get-NormalizedRecordTitleKey -Title $candidateName))) {
+      if ($key -and -not $candidateLookup.ContainsKey($key)) { $candidateLookup[$key] = $candidate }
+    }
+  }
+
+  $eligibleRows = @(
+    foreach ($row in @($EvidenceUtilizationRows)) {
+      $lane = [string](Get-ObjectValue -Object $row -Name "final_lane")
+      if ($lane -notin @("Emerging Signal", "Near-Miss Narrative", "Orphan Monitoring", "Rejected After Validation")) { continue }
+      $title = [string](Get-ObjectValue -Object $row -Name "article_title")
+      if (Test-PromotionMetadataLeakageTitle -Title $title) { continue }
+      $decision = [string](Get-ObjectValue -Object $row -Name "final_decision")
+      $reasonText = "$((Get-ObjectValue -Object $row -Name 'primary_reason')) $((Get-ObjectValue -Object $row -Name 'evidence_lane_reason')) $((Get-ObjectValue -Object $row -Name 'reason_not_used'))"
+      if ($decision -match "(?i)Hard Junk|Boilerplate|Duplicate|Low Relevance" -or $reasonText -match "(?i)hard junk|boilerplate|duplicate|sports|entertainment|celebrity|lifestyle|newsletter|homepage|additionalTaxonomy") { continue }
+      $row
+    }
+  )
+
+  $items = New-Object System.Collections.Generic.List[object]
+  foreach ($group in @($eligibleRows | Group-Object {
+        $candidateName = [string](Get-ObjectValue -Object $_ -Name "candidate_narrative")
+        if ([string]::IsNullOrWhiteSpace($candidateName)) { $candidateName = [string](Get-ObjectValue -Object $_ -Name "category") }
+        if ([string]::IsNullOrWhiteSpace($candidateName)) { $candidateName = [string](Get-ObjectValue -Object $_ -Name "article_title") }
+        $candidateName
+      })) {
+    $rows = @($group.Group)
+    if ($rows.Count -eq 0) { continue }
+    $candidateTitle = [string]$group.Name
+    if (Test-PromotionMetadataLeakageTitle -Title $candidateTitle) { continue }
+    if ($candidateTitle -match "(?i)low-confidence|miscellaneous|general intelligence") { continue }
+
+    $sources = @($rows | ForEach-Object { [string](Get-ObjectValue -Object $_ -Name "source") } | Where-Object { $_ } | Select-Object -Unique)
+    $sourceGroups = @($rows | ForEach-Object { [string](Get-ObjectValue -Object $_ -Name "source_group") } | Where-Object { $_ } | Select-Object -Unique)
+    $avgScore = if ($rows.Count -gt 0) { [Math]::Round((@($rows | ForEach-Object { [double](Get-ObjectNumber -Object $_ -Names @("relevance_score")) }) | Measure-Object -Average).Average, 1) } else { 0.0 }
+    $categoryConfValues = @($rows | ForEach-Object { [double](Get-ObjectNumber -Object $_ -Names @("category_confidence")) } | Where-Object { $_ -gt 0 })
+    $avgCategoryConfidence = if ($categoryConfValues.Count -gt 0) { [Math]::Round(($categoryConfValues | Measure-Object -Average).Average, 1) } else { 0.0 }
+    $metadataOnlyCount = @($rows | Where-Object { [string](Get-ObjectValue -Object $_ -Name "access_status") -match "(?i)metadata_only|blocked" }).Count
+    $allMetadataOnly = ($rows.Count -gt 0 -and $metadataOnlyCount -eq $rows.Count)
+    $highQualitySingle = ($rows.Count -eq 1 -and (Test-WatchlistHighQualitySource -Row $rows[0]) -and $avgScore -ge 30)
+
+    $entityValues = @(@(
+      foreach ($row in @($rows)) {
+        foreach ($entity in @(([string](Get-ObjectValue -Object $row -Name "shared_entities")) -split ";|,")) {
+          $clean = ([string]$entity).Trim()
+          if ($clean -and -not (Test-MetadataEntityName -Entity $clean)) { $clean }
+        }
+      }
+    ) | Select-Object -Unique)
+    $countries = @(@(
+      foreach ($row in @($rows)) {
+        foreach ($country in @(([string](Get-ObjectValue -Object $row -Name "shared_countries")) -split ";|,")) {
+          $clean = ([string]$country).Trim()
+          if ($clean) { $clean }
+        }
+      }
+      foreach ($country in @((Get-EvidenceUtilizationCountryText -EntityText "$candidateTitle $($entityValues -join ' ')") -split ";|,")) {
+        $clean = ([string]$country).Trim()
+        if ($clean) { $clean }
+      }
+    ) | Select-Object -Unique)
+
+    $eventText = "$candidateTitle $($rows | ForEach-Object { Get-ObjectValue -Object $_ -Name 'article_title' }) $($rows | ForEach-Object { Get-ObjectValue -Object $_ -Name 'category' }) $($entityValues -join ' ')"
+    $highImpact = Test-WatchlistHighImpactEvent -Text $eventText
+    $eventType = Get-WatchlistEventType -Text $eventText
+
+    $candidate = $null
+    foreach ($key in @((Get-NormalizedClassificationLabel -Category $candidateTitle), (Get-NormalizedRecordTitleKey -Title $candidateTitle))) {
+      if ($key -and $candidateLookup.ContainsKey($key)) { $candidate = $candidateLookup[$key]; break }
+    }
+    $candidateStatus = if ($candidate) { [string](Get-ObjectValue -Object $candidate -Name "Status") } else { "" }
+    $candidateReason = if ($candidate) { [string](Get-ObjectValue -Object $candidate -Name "Reason") } else { "" }
+    $candidateMissing = if ($candidate) { [string](Get-ObjectValue -Object $candidate -Name "Missing Requirement") } else { "" }
+    $candidateAction = if ($candidate) { [string](Get-ObjectValue -Object $candidate -Name "Recommended Action") } else { "" }
+
+    $score = 0.0
+    if ($entityValues.Count -ge 2) { $score += 25 } elseif ($entityValues.Count -eq 1) { $score += 12 }
+    if ($countries.Count -gt 0) { $score += 20 }
+    if ($sources.Count -ge 2 -or $sourceGroups.Count -ge 2) { $score += 20 } elseif ($highQualitySingle) { $score += 8 }
+    if ($avgScore -ge 30) { $score += 15 } elseif ($avgScore -ge 20) { $score += 8 }
+    if ($highImpact) { $score += 10 }
+    $continuity = [string](Get-ObjectValue -Object $AnalysisJson -Name "daily_change_comparison")
+    if ($continuity -and $continuity -match [regex]::Escape($candidateTitle)) { $score += 10 }
+
+    $blockers = New-Object System.Collections.Generic.List[string]
+    if ($sources.Count -lt 2) { $blockers.Add("single-source only") }
+    if ($sources.Count -lt 2) { $blockers.Add("insufficient corroboration") }
+    if ($sourceGroups.Count -lt 2) { $blockers.Add("weak source overlap") }
+    if ($avgCategoryConfidence -gt 0 -and $avgCategoryConfidence -lt 70) { $blockers.Add("category confidence failure") }
+    if ("$candidateReason $($rows | ForEach-Object { Get-ObjectValue -Object $_ -Name 'primary_reason' }) $($rows | ForEach-Object { Get-ObjectValue -Object $_ -Name 'reason_not_used' })" -match "(?i)topic|entity|mismatch") { $blockers.Add("topic/entity mismatch") }
+    if ($allMetadataOnly) { $blockers.Add("metadata-only evidence") }
+    if ("$candidateReason $($rows | ForEach-Object { Get-ObjectValue -Object $_ -Name 'primary_reason' })" -match "(?i)stale") { $blockers.Add("stale article") }
+    if ($avgScore -lt 30) { $blockers.Add("insufficient relevance") }
+    if ("$candidateReason $candidateStatus" -match "(?i)title identity") { $blockers.Add("title identity failed") }
+    if ("$candidateReason $candidateStatus" -match "(?i)contamination") { $blockers.Add("cluster contamination too high") }
+
+    if ($sources.Count -lt 2) { $score -= 25 }
+    if ($avgCategoryConfidence -gt 0 -and $avgCategoryConfidence -lt 70) { $score -= 20 }
+    if (@($blockers.ToArray() | Where-Object { $_ -eq "topic/entity mismatch" }).Count -gt 0) { $score -= 20 }
+    if ("$candidateReason" -match "(?i)stale") { $score -= 15 }
+    if ($allMetadataOnly) { $score -= 15 }
+    if ("$candidateReason $candidateStatus" -match "(?i)hard junk|entertainment|sports|lifestyle|celebrity") { $score -= 30 }
+
+    if ($highImpact -and $avgScore -ge 30) { $score = [Math]::Max($score, 45) }
+    if ($highQualitySingle) { $score = [Math]::Max($score, 45) }
+    if ($sources.Count -ge 2 -or $sourceGroups.Count -ge 2) { $score = [Math]::Max($score, 60) }
+    $score = [Math]::Max(0, [Math]::Min(100, [Math]::Round($score, 1)))
+
+    $status = if ($score -ge 80) { "Near Promotion" } elseif ($score -ge 60) { "Watchlist" } elseif ($score -ge 40) { "Monitor" } else { "Rejected" }
+    if ($status -eq "Rejected" -and -not $highImpact) { continue }
+    $primaryBlocker = if ($blockers.Count -gt 0) { [string]$blockers[0] } else { if ($candidateMissing) { $candidateMissing } else { "insufficient corroboration" } }
+    $needed = if ($candidateMissing -and $candidateMissing -notmatch "Already visible") { $candidateMissing } else { Get-WatchlistNeededForPromotion -Blocker $primaryBlocker -HighImpactEvent $highImpact }
+    if ($highImpact -and $avgCategoryConfidence -gt 0 -and $avgCategoryConfidence -lt 70) { $needed = "Needs override validation for high-impact disaster/security event." }
+    $recommended = if ($candidateAction) { $candidateAction } elseif ($status -eq "Near Promotion") { "Seek one corroborating source and re-run validation." } elseif ($status -eq "Watchlist") { "Monitor for corroboration from another source group." } elseif ($status -eq "Monitor") { "Keep visible as monitored signal; do not promote yet." } else { "Suppress unless new evidence arrives." }
+
+    $supportingArticles = @(
+      foreach ($row in @($rows | Sort-Object @{ Expression = { [double](Get-ObjectNumber -Object $_ -Names @("relevance_score")) }; Descending = $true } | Select-Object -First 4)) {
+        $title = [string](Get-ObjectValue -Object $row -Name "article_title")
+        if (Test-PromotionMetadataLeakageTitle -Title $title) { continue }
+        $key = Get-NormalizedRecordTitleKey -Title $title
+        $disposition = if ($key -and $dispositionByTitle.ContainsKey($key)) { $dispositionByTitle[$key] } else { $null }
+        [pscustomobject][ordered]@{
+          title = $title
+          headline = $title
+          source = Get-ObjectValue -Object $row -Name "source"
+          relevance_score = Get-ObjectValue -Object $row -Name "relevance_score"
+          current_lane = Get-ObjectValue -Object $row -Name "final_lane"
+          reason = Get-ObjectValue -Object $row -Name "evidence_lane_reason"
+          link = if ($disposition) { Get-ObjectValue -Object $disposition -Name "url" } else { "" }
+        }
+      }
+    )
+    if ($supportingArticles.Count -eq 0) { continue }
+
+    $currentLane = @($rows | Group-Object { [string](Get-ObjectValue -Object $_ -Name "final_lane") } | Sort-Object Count -Descending | Select-Object -First 1).Name
+    $items.Add([pscustomobject][ordered]@{
+        watchlist_id = "W0"
+        candidate_title = $candidateTitle
+        status = $status
+        promotion_readiness_score = $score
+        source_count = $sources.Count
+        article_count = $rows.Count
+        source_group_count = $sourceGroups.Count
+        primary_entities = @($entityValues | Select-Object -First 8)
+        countries = @($countries | Select-Object -First 6)
+        event_type = $eventType
+        current_lane = $currentLane
+        promotion_blocker = $primaryBlocker
+        promotion_blockers = @($blockers.ToArray() | Select-Object -Unique)
+        needed_for_promotion = $needed
+        recommended_next_action = $recommended
+        supporting_articles = @($supportingArticles)
+        appears_in_report = $false
+        appears_in_dashboard = $true
+        requires_override_validation = [bool]($highImpact -and $avgCategoryConfidence -gt 0 -and $avgCategoryConfidence -lt 70)
+      })
+  }
+
+  $sorted = @($items.ToArray() | Sort-Object @{ Expression = { [double](Get-ObjectValue -Object $_ -Name "promotion_readiness_score") }; Descending = $true }, candidate_title)
+  $index = 1
+  foreach ($item in @($sorted)) {
+    $item.watchlist_id = "W$index"
+    if ($index -le $Limit -and [string](Get-ObjectValue -Object $item -Name "status") -ne "Rejected") {
+      $item.appears_in_report = $true
+    }
+    $index++
+  }
+
+  return @($sorted | Select-Object -First ([Math]::Max($Limit, $sorted.Count)))
+}
+
+function Get-EvidencePromotionSummary {
+  param(
+    [object[]] $WatchlistNarratives = @(),
+    [object[]] $EvidenceUtilizationRows = @()
+  )
+
+  $items = @($WatchlistNarratives | Where-Object { $null -ne $_ })
+  $shown = @($items | Where-Object { [string](Get-ObjectValue -Object $_ -Name "status") -ne "Rejected" })
+  $near = @($items | Where-Object { [string](Get-ObjectValue -Object $_ -Name "status") -eq "Near Promotion" })
+  $blockers = @(
+    foreach ($item in @($items)) {
+      foreach ($blocker in @(Get-ObjectValue -Object $item -Name "promotion_blockers")) {
+        if ($blocker) { [string]$blocker }
+      }
+      $primary = [string](Get-ObjectValue -Object $item -Name "promotion_blocker")
+      if ($primary) { $primary }
+    }
+  )
+  $blockerRows = @($blockers | Group-Object | Sort-Object Count -Descending | ForEach-Object { [pscustomobject][ordered]@{ promotion_blocker = $_.Name; count = $_.Count } })
+  $missingReasonCount = @($shown | Where-Object { [string]::IsNullOrWhiteSpace([string](Get-ObjectValue -Object $_ -Name "promotion_blocker")) -or [string]::IsNullOrWhiteSpace([string](Get-ObjectValue -Object $_ -Name "needed_for_promotion")) }).Count
+  $meaningfulRows = @($EvidenceUtilizationRows | Where-Object { [string](Get-ObjectValue -Object $_ -Name "final_lane") -in @("Near-Miss Narrative", "Orphan Monitoring", "Rejected After Validation") -and [double](Get-ObjectNumber -Object $_ -Names @("relevance_score")) -ge 30 })
+  $transparencyScore = if ($meaningfulRows.Count -eq 0 -and $shown.Count -eq 0) { 100.0 } elseif ($shown.Count -eq 0) { 0.0 } elseif ($missingReasonCount -eq 0) { 100.0 } elseif ($missingReasonCount -lt $shown.Count) { 70.0 } else { 30.0 }
+
+  return [pscustomobject][ordered]@{
+    watchlist_candidate_count = $shown.Count
+    near_promotion_count = $near.Count
+    average_promotion_readiness = if ($shown.Count -gt 0) { [Math]::Round((@($shown | ForEach-Object { [double](Get-ObjectValue -Object $_ -Name "promotion_readiness_score") }) | Measure-Object -Average).Average, 1) } else { 0.0 }
+    promotion_blocker_count = $blockers.Count
+    blocker_summary = @($blockerRows)
+    items_requiring_corroboration = @($shown | Where-Object { [string](Get-ObjectValue -Object $_ -Name "promotion_blocker") -match "single-source|corroboration|source overlap" }).Count
+    items_requiring_category_override = @($shown | Where-Object { [bool](Get-ObjectValue -Object $_ -Name "requires_override_validation") }).Count
+    evidence_promotion_transparency_score = [Math]::Round($transparencyScore, 1)
+  }
+}
+
+function Add-WatchlistFieldsToArticleDispositionRows {
+  param(
+    [object[]] $Rows = @(),
+    [object[]] $WatchlistNarratives = @()
+  )
+
+  $watchlistMap = Get-WatchlistArticleMap -WatchlistNarratives @($WatchlistNarratives)
+  foreach ($row in @($Rows)) {
+    $key = Get-NormalizedRecordTitleKey -Title ([string](Get-ObjectValue -Object $row -Name "title"))
+    $watch = $null
+    if ($key -and $watchlistMap.ContainsKey($key)) { $watch = $watchlistMap[$key] }
+    $score = ""
+    $blocker = ""
+    $needed = ""
+    $status = ""
+    if ($null -ne $watch) {
+      $score = Get-ObjectValue -Object $watch -Name "promotion_readiness_score"
+      $blocker = Get-ObjectValue -Object $watch -Name "promotion_blocker"
+      $needed = Get-ObjectValue -Object $watch -Name "needed_for_promotion"
+      $status = Get-ObjectValue -Object $watch -Name "status"
+    }
+    $row | Add-Member -NotePropertyName "promotion_readiness_score" -NotePropertyValue $score -Force
+    $row | Add-Member -NotePropertyName "promotion_blocker" -NotePropertyValue $blocker -Force
+    $row | Add-Member -NotePropertyName "needed_for_promotion" -NotePropertyValue $needed -Force
+    $row | Add-Member -NotePropertyName "watchlist_candidate_true_false" -NotePropertyValue ([bool]($null -ne $watch)) -Force
+    $row | Add-Member -NotePropertyName "watchlist_status" -NotePropertyValue $status -Force
+  }
+  return @($Rows)
+}
+
+function New-EvidencePromotionWatchlistMarkdown {
+  param([AllowNull()][object] $AnalysisJson)
+
+  $state = Get-ObjectValue -Object $AnalysisJson -Name "final_report_state"
+  $items = @((Get-ObjectValue -Object $state -Name "watchlist_narratives") | Where-Object { $null -ne $_ })
+  if ($items.Count -eq 0) { $items = @((Get-ObjectValue -Object $AnalysisJson -Name "watchlist_narratives") | Where-Object { $null -ne $_ }) }
+  $items = @($items | Where-Object { [bool](Get-ObjectValue -Object $_ -Name "appears_in_report") -and [string](Get-ObjectValue -Object $_ -Name "status") -ne "Rejected" } | Select-Object -First 5)
+  if ($items.Count -eq 0) { return "" }
+
+  $lines = New-Object System.Collections.Generic.List[string]
+  $lines.Add("# Watchlist: Near-Promotion Narratives")
+  $lines.Add("")
+  foreach ($item in @($items)) {
+    $title = [string](Get-ObjectValue -Object $item -Name "candidate_title")
+    if (Test-PromotionMetadataLeakageTitle -Title $title) { continue }
+    $status = Get-ObjectValue -Object $item -Name "status"
+    $score = Get-ObjectValue -Object $item -Name "promotion_readiness_score"
+    $articleCount = Get-ObjectValue -Object $item -Name "article_count"
+    $sourceCount = Get-ObjectValue -Object $item -Name "source_count"
+    $blocker = Get-ObjectValue -Object $item -Name "promotion_blocker"
+    $needed = Get-ObjectValue -Object $item -Name "needed_for_promotion"
+    $eventType = Get-ObjectValue -Object $item -Name "event_type"
+    $entities = @((Get-ObjectValue -Object $item -Name "primary_entities") | Where-Object { $_ }) -join "; "
+    $lines.Add("## $title")
+    $lines.Add("Status: $status")
+    $lines.Add("Promotion Readiness: $score%")
+    $lines.Add("Current Evidence: $articleCount article(s); $sourceCount source(s); $eventType")
+    if ($entities) { $lines.Add("Primary Signals: $entities") }
+    $lines.Add("Why not promoted: $blocker")
+    $lines.Add("Needed for promotion: $needed")
+    $lines.Add("Supporting article:")
+    foreach ($support in @((Get-ObjectValue -Object $item -Name "supporting_articles") | Select-Object -First 3)) {
+      $supportTitle = Get-ObjectValue -Object $support -Name "title"
+      if (-not $supportTitle) { $supportTitle = Get-ObjectValue -Object $support -Name "headline" }
+      if (Test-PromotionMetadataLeakageTitle -Title ([string]$supportTitle)) { continue }
+      $source = Get-ObjectValue -Object $support -Name "source"
+      $lines.Add("- $source - $supportTitle")
+    }
+    $lines.Add("")
+  }
+
+  return ($lines.ToArray() -join "`n").Trim()
+}
+
+function Insert-WatchlistMarkdown {
+  param(
+    [AllowNull()][string] $Markdown,
+    [AllowNull()][object] $AnalysisJson
+  )
+
+  if ([string]::IsNullOrWhiteSpace($Markdown)) { return $Markdown }
+  $cleanMarkdown = [regex]::Replace([string]$Markdown, "(?ims)^\s*#\s*Watchlist:\s*Near-Promotion Narratives\b.*?(?=^\s*#\s*3\.|\z)", "").Trim()
+  $watchlistMarkdown = New-EvidencePromotionWatchlistMarkdown -AnalysisJson $AnalysisJson
+  if ([string]::IsNullOrWhiteSpace($watchlistMarkdown)) { return [regex]::Replace($cleanMarkdown, "\n{3,}", "`n`n").Trim() }
+
+  $sectionThree = [regex]::Match($cleanMarkdown, "(?im)^\s*#\s*3\.\s+")
+  if ($sectionThree.Success) {
+    return ($cleanMarkdown.Substring(0, $sectionThree.Index).TrimEnd() + "`n`n" + $watchlistMarkdown.Trim() + "`n`n" + $cleanMarkdown.Substring($sectionThree.Index).TrimStart()).Trim()
+  }
+
+  return ($cleanMarkdown.TrimEnd() + "`n`n" + $watchlistMarkdown.Trim()).Trim()
+}
 function Get-CandidateEntityText {
   param(
     [AllowNull()][object[]] $Items,
@@ -9233,6 +9709,14 @@ function New-FinalReportState {
     $evidenceUtilizationRows = @(Get-EvidenceUtilizationRows -AnalysisJson $AnalysisJson -ArticleDispositionRows @($ArticleDispositionRows) -NarrativeCandidateRows @($NarrativeCandidateRows))
   }
   $evidenceUtilizationSummary = Get-EvidenceUtilizationSummary -Rows $evidenceUtilizationRows
+  $watchlistNarratives = @((Get-ObjectValue -Object $AnalysisJson -Name "watchlist_narratives") | Where-Object { $null -ne $_ })
+  if ($watchlistNarratives.Count -eq 0) {
+    $watchlistNarratives = @(New-EvidencePromotionWatchlist -AnalysisJson $AnalysisJson -ArticleDispositionRows @($ArticleDispositionRows) -NarrativeCandidateRows @($NarrativeCandidateRows) -EvidenceUtilizationRows @($evidenceUtilizationRows) -Limit 5)
+  }
+  $evidencePromotionSummary = Get-ObjectValue -Object $AnalysisJson -Name "evidence_promotion"
+  if ($null -eq $evidencePromotionSummary) {
+    $evidencePromotionSummary = Get-EvidencePromotionSummary -WatchlistNarratives @($watchlistNarratives) -EvidenceUtilizationRows @($evidenceUtilizationRows)
+  }
 
   $qualityMetrics = [pscustomobject][ordered]@{
     overall_score = if ($ReportQualityScore) { Get-ObjectValue -Object $ReportQualityScore -Name "overall_score" } else { $null }
@@ -9260,6 +9744,10 @@ function New-FinalReportState {
     used_in_near_miss_narratives = Get-ObjectValue -Object $evidenceUtilizationSummary -Name "used_in_near_miss_narratives"
     orphan_monitoring = Get-ObjectValue -Object $evidenceUtilizationSummary -Name "orphan_monitoring"
     rejected_after_validation = Get-ObjectValue -Object $evidenceUtilizationSummary -Name "rejected_after_validation"
+    watchlist_candidate_count = Get-ObjectValue -Object $evidencePromotionSummary -Name "watchlist_candidate_count"
+    near_promotion_count = Get-ObjectValue -Object $evidencePromotionSummary -Name "near_promotion_count"
+    average_promotion_readiness = Get-ObjectValue -Object $evidencePromotionSummary -Name "average_promotion_readiness"
+    evidence_promotion_transparency_score = Get-ObjectValue -Object $evidencePromotionSummary -Name "evidence_promotion_transparency_score"
   }
 
   $canonicalStories = @((Get-ObjectValue -Object $AnalysisJson -Name "canonical_stories") | Where-Object { $null -ne $_ })
@@ -9290,6 +9778,8 @@ function New-FinalReportState {
     article_dispositions = @($ArticleDispositionRows)
     narrative_candidates = @($NarrativeCandidateRows)
     narrative_validation_reconciliation = @($NarrativeValidationReconciliationRows)
+    watchlist_narratives = @($watchlistNarratives)
+    evidence_promotion = $evidencePromotionSummary
     evidence_utilization = $evidenceUtilizationSummary
     evidence_utilization_rows = @($evidenceUtilizationRows)
     candidate_promotion_consistency = $candidatePromotionConsistency
@@ -9436,6 +9926,9 @@ function Add-CompactAppendix {
     if (-not $title) { $title = Get-RowValue -Row $row -Name "headline" }
     if (-not $title) {
       $title = "Untitled source record"
+    }
+    if (Test-PromotionMetadataLeakageTitle -Title $title) {
+      continue
     }
 
     $accessStatus = Get-RowValue -Row $row -Name "access_status"
@@ -10179,11 +10672,17 @@ $narrativeCandidateRows = @(Get-NarrativeCandidateRows -DispositionRows $article
 $narrativeValidationReconciliationRows = @(Invoke-NarrativeValidationReconciliation -AnalysisJson $analysisJsonForReport)
 $evidenceUtilizationRows = @(Get-EvidenceUtilizationRows -AnalysisJson $analysisJsonForReport -ArticleDispositionRows $articleDispositionRows -NarrativeCandidateRows $narrativeCandidateRows)
 $evidenceUtilizationSummary = Get-EvidenceUtilizationSummary -Rows $evidenceUtilizationRows
+$watchlistNarratives = @(New-EvidencePromotionWatchlist -AnalysisJson $analysisJsonForReport -ArticleDispositionRows @($articleDispositionRows) -NarrativeCandidateRows @($narrativeCandidateRows) -EvidenceUtilizationRows @($evidenceUtilizationRows) -Limit 5)
+$evidencePromotionSummary = Get-EvidencePromotionSummary -WatchlistNarratives @($watchlistNarratives) -EvidenceUtilizationRows @($evidenceUtilizationRows)
+$articleDispositionRows = @(Add-WatchlistFieldsToArticleDispositionRows -Rows @($articleDispositionRows) -WatchlistNarratives @($watchlistNarratives))
 $analysisJsonForReport | Add-Member -NotePropertyName "article_dispositions" -NotePropertyValue @($articleDispositionRows) -Force
 $analysisJsonForReport | Add-Member -NotePropertyName "narrative_candidates" -NotePropertyValue @($narrativeCandidateRows) -Force
 $analysisJsonForReport | Add-Member -NotePropertyName "narrative_validation_reconciliation" -NotePropertyValue @($narrativeValidationReconciliationRows) -Force
 $analysisJsonForReport | Add-Member -NotePropertyName "evidence_utilization_rows" -NotePropertyValue @($evidenceUtilizationRows) -Force
 $analysisJsonForReport | Add-Member -NotePropertyName "evidence_utilization" -NotePropertyValue $evidenceUtilizationSummary -Force
+$analysisJsonForReport | Add-Member -NotePropertyName "watchlist_narratives" -NotePropertyValue @($watchlistNarratives) -Force
+$analysisJsonForReport | Add-Member -NotePropertyName "evidence_promotion" -NotePropertyValue $evidencePromotionSummary -Force
+$analysisJsonForReport | Add-Member -NotePropertyName "final_report_state" -NotePropertyValue ([pscustomobject][ordered]@{ watchlist_narratives = @($watchlistNarratives); evidence_promotion = $evidencePromotionSummary }) -Force
 $evidenceTraceMapRows = @(New-EvidenceTraceMapRows -AnalysisJson $analysisJsonForReport)
 $analysisJsonForReport | Add-Member -NotePropertyName "evidence_trace_map" -NotePropertyValue @($evidenceTraceMapRows) -Force
 $classificationCorrectionRows = @(Get-ClassificationCorrectionRows -AnalysisJson $analysisJsonForReport)
