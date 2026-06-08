@@ -49,6 +49,17 @@ $functionText = ($ast.FindAll({ param($node) $node -is [System.Management.Automa
   }) -join "`n`n"
 . ([scriptblock]::Create($functionText))
 
+$summarizerScript = Join-Path -Path $projectRoot -ChildPath "summarizer.ps1"
+$summarizerParseErrors = $null
+$summarizerTokens = $null
+$summarizerAst = [System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path $summarizerScript).Path, [ref]$summarizerTokens, [ref]$summarizerParseErrors)
+Assert-True -Condition ($summarizerParseErrors.Count -eq 0) -Message "summarizer.ps1 failed to parse."
+$summarizerFunctionNames = @("Normalize-IntelligenceBriefSectionHeadings", "Remove-GeneratedAppendixSection", "Test-AnalysisBodyIncomplete", "Test-PromptInstructionLeak")
+$summarizerFunctionText = ($summarizerAst.FindAll({ param($node) $node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $summarizerFunctionNames -contains $node.Name }, $true) | ForEach-Object {
+    $_.Extent.Text
+  }) -join "`n`n"
+. ([scriptblock]::Create($summarizerFunctionText))
+
 $story = [pscustomobject][ordered]@{
   narrative = "Iran Diplomacy and Gulf Energy Risk"
   importance = "Very High"
@@ -157,6 +168,35 @@ Assert-Matches -Text $repaired -Pattern "(?im)^#\s*2\.\s*Top Story Today\b" -Mes
 Assert-Matches -Text $repaired -Pattern "(?im)^##\s*Story\s+1:" -Message "Top story block was not generated."
 Assert-NotMatches -Text $repaired -Pattern "(?i)provided text appears|document outlines|summary of the guidelines" -Message "AI repair output contains prompt-summary language."
 
+$misnumberedAi = @"
+# DAILY MEDIA INTELLIGENCE BRIEF
+
+# 1. Executive Summary
+
+Validated analysis text.
+
+# 2. Top Stories Today
+
+## Story 1: Iran diplomacy
+
+Evidence-grounded story text.
+
+## Story 3: Cross-Source Framing & Narrative Analysis
+
+## Framing Overview
+
+AP emphasized official statements while CNBC emphasized market effects.
+
+# 8. Neutral Combined Summary
+
+Balanced summary text.
+"@
+$normalizedAi = Normalize-IntelligenceBriefSectionHeadings -Text $misnumberedAi
+$normalizedAi = Remove-GeneratedAppendixSection -Text $normalizedAi
+Assert-Matches -Text $normalizedAi -Pattern "(?im)^#\s*3\.\s*Cross-Source Framing & Narrative Analysis\b" -Message "Misnumbered cross-source heading was not normalized."
+Assert-True -Condition (-not (Test-AnalysisBodyIncomplete -Text $normalizedAi)) -Message "Normalized AI output was still treated as incomplete."
+Assert-True -Condition (-not (Test-PromptInstructionLeak -Text $normalizedAi)) -Message "Normalized AI output was incorrectly treated as a prompt leak."
+
 $tables = New-ProgrammaticTablesMarkdown -AnalysisJson $analysis
 Assert-Matches -Text $tables -Pattern "(?im)^##\s*What Changed Since Yesterday\b" -Message "What Changed Since Yesterday subsection missing from programmatic tables."
 Assert-Matches -Text $tables -Pattern "(?im)^###\s*Key Changes\b" -Message "Daily change comparison key-change summary missing."
@@ -164,6 +204,76 @@ Assert-Matches -Text $tables -Pattern "Iran Diplomacy and Gulf Energy Risk" -Mes
 Assert-Matches -Text $tables -Pattern "(?im)^#\s*6\.\s*Coverage Density and Source Comparison\b" -Message "Coverage Density section missing from programmatic tables."
 Assert-Matches -Text $tables -Pattern "(?im)^#\s*7\.\s*Topic and Entity Intelligence\b" -Message "Topic and Entity Intelligence section missing from programmatic tables."
 Assert-Matches -Text $tables -Pattern "Iran Nuclear Diplomacy" -Message "Topic Intelligence did not include the validated fixture topic."
+
+$lifecycleArchive = Join-Path -Path ([System.IO.Path]::GetTempPath()) -ChildPath ("media_intelligence_lifecycle_" + [guid]::NewGuid().ToString("N"))
+function Write-LifecycleArchiveJson {
+  param(
+    [string] $Root,
+    [string] $Date,
+    [object] $Payload
+  )
+  $dayDir = Join-Path -Path $Root -ChildPath $Date
+  New-Item -ItemType Directory -Path $dayDir -Force | Out-Null
+  $jsonPath = Join-Path -Path $dayDir -ChildPath "daily_news_intelligence_$Date.json"
+  $Payload | ConvertTo-Json -Depth 20 | Set-Content -LiteralPath $jsonPath -Encoding UTF8
+}
+
+try {
+  New-Item -ItemType Directory -Path $lifecycleArchive -Force | Out-Null
+  $currentLifecycleAnalysis = [pscustomobject][ordered]@{
+    top_story_narratives = @(
+      [pscustomobject][ordered]@{
+        narrative = "Iran Nuclear Diplomacy"
+        record_count = 4
+        validated_records_count = 4
+        cluster_confidence = "High"
+        shared_entities = @("Iran", "United States")
+        dominant_topics = @("Diplomacy", "Security")
+        shared_facts = @("Iran nuclear talks and sanctions diplomacy continue.")
+      },
+      [pscustomobject][ordered]@{
+        narrative = "Ukraine Peace Negotiations"
+        record_count = 1
+        validated_records_count = 1
+        cluster_confidence = "Moderate"
+        shared_entities = @("Ukraine", "Russia")
+        dominant_topics = @("Diplomacy", "Military")
+        shared_facts = @("Ukraine and Russia negotiation pressure returned to the retained narrative set.")
+      }
+    )
+  }
+  $previousLifecycleAnalysis = [pscustomobject][ordered]@{
+    top_story_narratives = @(
+      [pscustomobject][ordered]@{ narrative = "Iran Nuclear Diplomacy"; record_count = 1; validated_records_count = 1; shared_entities = @("Iran", "United States"); dominant_topics = @("Diplomacy"); shared_facts = @("Iran nuclear talks continued.") },
+      [pscustomobject][ordered]@{ narrative = "Gaza Aid Pressure"; record_count = 2; validated_records_count = 2; shared_entities = @("Gaza", "Israel"); dominant_topics = @("Humanitarian"); shared_facts = @("Gaza aid pressure remained in the retained narrative set.") }
+    )
+  }
+  $olderLifecycleAnalysis = [pscustomobject][ordered]@{
+    top_story_narratives = @(
+      [pscustomobject][ordered]@{ narrative = "Ukraine Peace Negotiations"; record_count = 1; validated_records_count = 1; shared_entities = @("Ukraine", "Russia"); dominant_topics = @("Diplomacy", "Military"); shared_facts = @("Ukraine and Russia negotiation pressure appeared earlier in the archive.") }
+    )
+  }
+
+  Write-LifecycleArchiveJson -Root $lifecycleArchive -Date "2026-06-07" -Payload $previousLifecycleAnalysis
+  Write-LifecycleArchiveJson -Root $lifecycleArchive -Date "2026-06-05" -Payload $olderLifecycleAnalysis
+  $lifecycleComparison = New-DailyChangeComparison -AnalysisJson $currentLifecycleAnalysis -ReportDate ([datetime]"2026-06-08") -ArchiveRoot $lifecycleArchive
+  $lifecycle = Get-ObjectValue -Object $lifecycleComparison -Name "narrative_lifecycle"
+  Assert-True -Condition ([bool](Get-ObjectValue -Object $lifecycle -Name "available")) -Message "Narrative lifecycle tracking was not available for archive fixture."
+  $lifecycleRows = @(Get-ObjectValue -Object $lifecycle -Name "rows")
+  $iranLifecycle = @($lifecycleRows | Where-Object { [string](Get-ObjectValue -Object $_ -Name "narrative") -eq "Iran Nuclear Diplomacy" } | Select-Object -First 1)
+  $ukraineLifecycle = @($lifecycleRows | Where-Object { [string](Get-ObjectValue -Object $_ -Name "narrative") -eq "Ukraine Peace Negotiations" } | Select-Object -First 1)
+  $gazaLifecycle = @($lifecycleRows | Where-Object { [string](Get-ObjectValue -Object $_ -Name "narrative") -eq "Gaza Aid Pressure" } | Select-Object -First 1)
+  Assert-Matches -Text ([string](Get-ObjectValue -Object $iranLifecycle[0] -Name "lifecycle_status")) -Pattern "Escalating" -Message "Escalating lifecycle status was not detected."
+  Assert-Matches -Text ([string](Get-ObjectValue -Object $ukraineLifecycle[0] -Name "lifecycle_status")) -Pattern "Reappearing" -Message "Reappearing lifecycle status was not detected."
+  Assert-Matches -Text ([string](Get-ObjectValue -Object $gazaLifecycle[0] -Name "lifecycle_status")) -Pattern "Fading / not retained" -Message "Fading lifecycle status was not detected."
+  $lifecycleMarkdown = New-DailyChangeMarkdown -DailyChange $lifecycleComparison
+  Assert-Matches -Text $lifecycleMarkdown -Pattern "(?im)^###\s*Narrative Lifecycle\b" -Message "Narrative Lifecycle subsection missing from daily change markdown."
+  Assert-Matches -Text $lifecycleMarkdown -Pattern "Escalating" -Message "Lifecycle markdown did not include escalating status."
+}
+finally {
+  Remove-Item -LiteralPath $lifecycleArchive -Recurse -Force -ErrorAction SilentlyContinue
+}
+
 
 $appendixPath = Join-Path -Path ([System.IO.Path]::GetTempPath()) -ChildPath "media_intelligence_appendix_regression.md"
 Remove-Item -LiteralPath $appendixPath -Force -ErrorAction SilentlyContinue

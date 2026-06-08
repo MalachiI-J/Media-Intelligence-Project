@@ -4664,6 +4664,33 @@ function Get-PreviousDailyArchiveJsonPath {
   return $null
 }
 
+function Get-DailyArchiveJsonInfos {
+  param(
+    [string] $ArchiveRoot,
+    [datetime] $ReportDate,
+    [int] $LookbackDays = 30
+  )
+
+  if ([string]::IsNullOrWhiteSpace($ArchiveRoot) -or -not (Test-Path -LiteralPath $ArchiveRoot)) {
+    return @()
+  }
+
+  $infos = New-Object System.Collections.Generic.List[object]
+  for ($offset = 1; $offset -le $LookbackDays; $offset++) {
+    $candidateDate = $ReportDate.Date.AddDays(-1 * $offset)
+    $datePart = $candidateDate.ToString("yyyy-MM-dd")
+    $candidate = Join-Path -Path (Join-Path -Path $ArchiveRoot -ChildPath $datePart) -ChildPath "daily_news_intelligence_$datePart.json"
+    if (Test-Path -LiteralPath $candidate -PathType Leaf) {
+      $infos.Add([pscustomobject][ordered]@{
+          path = $candidate
+          date = $datePart
+          day_gap = $offset
+        })
+    }
+  }
+
+  return @($infos.ToArray() | Sort-Object date)
+}
 function Get-ComparisonKeywords {
   param([AllowNull()][string] $Text)
 
@@ -4854,6 +4881,165 @@ function Get-EntityCountMap {
   return $map
 }
 
+function New-NarrativeLifecycleTracking {
+  param(
+    [object] $AnalysisJson,
+    [datetime] $ReportDate,
+    [string] $ArchiveRoot,
+    [int] $LookbackDays = 30
+  )
+
+  $currentProfiles = @(Get-AnalysisNarrativeProfiles -AnalysisJson $AnalysisJson)
+  $archiveInfos = @(Get-DailyArchiveJsonInfos -ArchiveRoot $ArchiveRoot -ReportDate $ReportDate -LookbackDays $LookbackDays)
+  if ($currentProfiles.Count -eq 0 -or $archiveInfos.Count -eq 0) {
+    return [pscustomobject][ordered]@{
+      available = $false
+      lookback_days = $LookbackDays
+      archive_days_available = $archiveInfos.Count
+      note = "Narrative lifecycle tracking needs current narratives and at least one archived daily report."
+      rows = @()
+      new_narratives = @()
+      continuing_narratives = @()
+      escalating_narratives = @()
+      reappearing_narratives = @()
+      fading_narratives = @()
+    }
+  }
+
+  $snapshots = New-Object System.Collections.Generic.List[object]
+  foreach ($info in @($archiveInfos)) {
+    try {
+      $archiveJson = Get-Content -LiteralPath ([string]$info.path) -Raw | ConvertFrom-Json
+      $profiles = @(Get-AnalysisNarrativeProfiles -AnalysisJson $archiveJson)
+      if ($profiles.Count -gt 0) {
+        $snapshots.Add([pscustomobject][ordered]@{
+            date = [string]$info.date
+            path = [string]$info.path
+            day_gap = [int]$info.day_gap
+            profiles = @($profiles)
+          })
+      }
+    }
+    catch {
+      continue
+    }
+  }
+
+  if ($snapshots.Count -eq 0) {
+    return [pscustomobject][ordered]@{
+      available = $false
+      lookback_days = $LookbackDays
+      archive_days_available = 0
+      note = "Archived daily reports were found but did not contain comparable narrative profiles."
+      rows = @()
+      new_narratives = @()
+      continuing_narratives = @()
+      escalating_narratives = @()
+      reappearing_narratives = @()
+      fading_narratives = @()
+    }
+  }
+
+  $latestSnapshot = @($snapshots.ToArray() | Sort-Object date -Descending | Select-Object -First 1)
+  $latestDate = if ($latestSnapshot.Count -gt 0) { [string]$latestSnapshot[0].date } else { "" }
+  $rows = New-Object System.Collections.Generic.List[object]
+  $matchedLatestTitles = New-Object System.Collections.Generic.HashSet[string]
+
+  foreach ($current in @($currentProfiles)) {
+    $matches = New-Object System.Collections.Generic.List[object]
+    foreach ($snapshot in @($snapshots.ToArray())) {
+      $match = Find-MatchingNarrativeProfile -Profile $current -Candidates @($snapshot.profiles)
+      if ($match) {
+        $matchedProfile = Get-ObjectValue -Object $match -Name "profile"
+        $matches.Add([pscustomobject][ordered]@{
+            date = [string]$snapshot.date
+            score = [double](Get-ObjectNumber -Object $match -Names @("score"))
+            title = [string](Get-ObjectValue -Object $matchedProfile -Name "title")
+            record_count = [double](Get-ObjectNumber -Object $matchedProfile -Names @("record_count"))
+          })
+      }
+    }
+
+    $currentCount = [double](Get-ObjectNumber -Object $current -Names @("record_count"))
+    if ($currentCount -le 0) { $currentCount = 1.0 }
+    $priorCounts = @($matches.ToArray() | ForEach-Object { [double](Get-ObjectNumber -Object $_ -Names @("record_count")) } | Where-Object { $_ -gt 0 })
+    $priorAverage = if ($priorCounts.Count -gt 0) { [Math]::Round(($priorCounts | Measure-Object -Average).Average, 2) } else { 0.0 }
+    $latestMatch = @($matches.ToArray() | Where-Object { [string]$_.date -eq $latestDate } | Select-Object -First 1)
+    if ($latestMatch.Count -gt 0) { [void]$matchedLatestTitles.Add(([string]$latestMatch[0].title).ToLowerInvariant()) }
+
+    $status = "New"
+    $interpretation = "Newly promoted or newly visible in the retained narrative set."
+    if ($matches.Count -eq 0) {
+      $status = "New"
+    }
+    elseif ($latestMatch.Count -eq 0) {
+      $status = "Reappearing"
+      $interpretation = "Seen earlier in the archive window, absent from the latest prior archive, and visible again today."
+    }
+    elseif ($priorAverage -gt 0 -and $currentCount -ge [Math]::Max(2.0, $priorAverage * 1.5) -and $currentCount -gt [double]$latestMatch[0].record_count) {
+      $status = "Escalating"
+      $interpretation = "Coverage intensity is materially above its recent archived level."
+    }
+    else {
+      $status = "Continuing"
+      $interpretation = "Matched the latest prior archive with overlapping entities, topics, or framing."
+    }
+
+    $firstSeen = if ($matches.Count -gt 0) { @($matches.ToArray() | Sort-Object date | Select-Object -First 1)[0].date } else { $ReportDate.ToString("yyyy-MM-dd") }
+    $lastSeenPrior = if ($matches.Count -gt 0) { @($matches.ToArray() | Sort-Object date -Descending | Select-Object -First 1)[0].date } else { "" }
+    $rows.Add([pscustomobject][ordered]@{
+        narrative = [string](Get-ObjectValue -Object $current -Name "title")
+        lifecycle_status = $status
+        first_seen_date = [string]$firstSeen
+        last_seen_prior_date = [string]$lastSeenPrior
+        current_date = $ReportDate.ToString("yyyy-MM-dd")
+        days_observed = [int]$matches.Count + 1
+        current_record_count = [Math]::Round($currentCount, 2)
+        recent_average_records = $priorAverage
+        latest_prior_records = if ($latestMatch.Count -gt 0) { [Math]::Round([double]$latestMatch[0].record_count, 2) } else { 0.0 }
+        best_similarity = if ($matches.Count -gt 0) { [Math]::Round((@($matches.ToArray() | Measure-Object score -Maximum).Maximum), 3) } else { 0.0 }
+        interpretation = $interpretation
+      })
+  }
+
+  if ($latestSnapshot.Count -gt 0) {
+    foreach ($previous in @($latestSnapshot[0].profiles)) {
+      $previousTitle = [string](Get-ObjectValue -Object $previous -Name "title")
+      if ([string]::IsNullOrWhiteSpace($previousTitle)) { continue }
+      if ($matchedLatestTitles.Contains($previousTitle.ToLowerInvariant())) { continue }
+      $match = Find-MatchingNarrativeProfile -Profile $previous -Candidates $currentProfiles
+      if ($match) { continue }
+      $rows.Add([pscustomobject][ordered]@{
+          narrative = $previousTitle
+          lifecycle_status = "Fading / not retained"
+          first_seen_date = [string]$latestSnapshot[0].date
+          last_seen_prior_date = [string]$latestSnapshot[0].date
+          current_date = $ReportDate.ToString("yyyy-MM-dd")
+          days_observed = 1
+          current_record_count = 0.0
+          recent_average_records = [double](Get-ObjectNumber -Object $previous -Names @("record_count"))
+          latest_prior_records = [double](Get-ObjectNumber -Object $previous -Names @("record_count"))
+          best_similarity = 0.0
+          interpretation = "Present in the latest prior archive but not retained by today's validated narrative gates."
+        })
+    }
+  }
+
+  $allRows = @($rows.ToArray())
+  return [pscustomobject][ordered]@{
+    available = $true
+    lookback_days = $LookbackDays
+    archive_days_available = $snapshots.Count
+    latest_prior_date = $latestDate
+    note = "Narrative lifecycle compares today's retained narratives with archived daily reports across the last $LookbackDays days."
+    rows = @($allRows | Sort-Object @{ Expression = { switch ([string]$_.lifecycle_status) { "Escalating" { 1 } "New" { 2 } "Reappearing" { 3 } "Continuing" { 4 } "Fading / not retained" { 5 } default { 6 } } } }, narrative)
+    new_narratives = @($allRows | Where-Object { $_.lifecycle_status -eq "New" } | Select-Object -First 8)
+    continuing_narratives = @($allRows | Where-Object { $_.lifecycle_status -eq "Continuing" } | Select-Object -First 8)
+    escalating_narratives = @($allRows | Where-Object { $_.lifecycle_status -eq "Escalating" } | Select-Object -First 8)
+    reappearing_narratives = @($allRows | Where-Object { $_.lifecycle_status -eq "Reappearing" } | Select-Object -First 8)
+    fading_narratives = @($allRows | Where-Object { $_.lifecycle_status -eq "Fading / not retained" } | Select-Object -First 8)
+  }
+}
 function New-DailyChangeComparison {
   param(
     [object] $AnalysisJson,
@@ -4861,6 +5047,7 @@ function New-DailyChangeComparison {
     [string] $ArchiveRoot
   )
 
+  $narrativeLifecycle = New-NarrativeLifecycleTracking -AnalysisJson $AnalysisJson -ReportDate $ReportDate -ArchiveRoot $ArchiveRoot -LookbackDays 30
   $previousInfo = Get-PreviousDailyArchiveJsonPath -ArchiveRoot $ArchiveRoot -ReportDate $ReportDate -LookbackDays 7
   if (-not $previousInfo) {
     return [pscustomobject][ordered]@{
@@ -4874,6 +5061,7 @@ function New-DailyChangeComparison {
       declining_narratives = @()
       source_behavior_changes = @()
       entity_changes = @()
+      narrative_lifecycle = $narrativeLifecycle
     }
   }
 
@@ -4892,6 +5080,7 @@ function New-DailyChangeComparison {
       declining_narratives = @()
       source_behavior_changes = @()
       entity_changes = @()
+      narrative_lifecycle = $narrativeLifecycle
     }
   }
 
@@ -4985,6 +5174,10 @@ function New-DailyChangeComparison {
     declining_narratives = @($decliningNarratives.ToArray() | Select-Object -First 8)
     source_behavior_changes = @($sourceChanges.ToArray() | Select-Object -First 8)
     entity_changes = @($entityChanges.ToArray() | Sort-Object @{ Expression = { [Math]::Abs([double]$_.delta) }; Descending = $true } | Select-Object -First 12)
+    narrative_lifecycle = $narrativeLifecycle
+    escalating_narratives = @((Get-ObjectValue -Object $narrativeLifecycle -Name "escalating_narratives") | Select-Object -First 8)
+    reappearing_narratives = @((Get-ObjectValue -Object $narrativeLifecycle -Name "reappearing_narratives") | Select-Object -First 8)
+    fading_narratives = @((Get-ObjectValue -Object $narrativeLifecycle -Name "fading_narratives") | Select-Object -First 8)
   }
 }
 
@@ -5011,6 +5204,11 @@ function New-DailyChangeMarkdown {
   $decliningRows = @(Get-ObjectValue -Object $DailyChange -Name "declining_narratives")
   $sourceRows = @(Get-ObjectValue -Object $DailyChange -Name "source_behavior_changes")
   $entityRows = @(Get-ObjectValue -Object $DailyChange -Name "entity_changes")
+  $lifecycle = Get-ObjectValue -Object $DailyChange -Name "narrative_lifecycle"
+  $lifecycleRows = @(Get-ObjectValue -Object $lifecycle -Name "rows")
+  $escalatingLifecycleRows = @(Get-ObjectValue -Object $lifecycle -Name "escalating_narratives")
+  $reappearingLifecycleRows = @(Get-ObjectValue -Object $lifecycle -Name "reappearing_narratives")
+  $fadingLifecycleRows = @(Get-ObjectValue -Object $lifecycle -Name "fading_narratives")
 
   $newText = if ($newRows.Count -gt 0) { (@($newRows | Select-Object -First 2 | ForEach-Object { Get-ObjectValue -Object $_ -Name "narrative" }) -join "; ") } else { "No newly promoted narratives." }
   $continuingText = if ($continuingRows.Count -gt 0) { (@($continuingRows | Select-Object -First 2 | ForEach-Object { Get-ObjectValue -Object $_ -Name "narrative" }) -join "; ") } else { "No continuing narratives were strongly matched by the current quality gates." }
@@ -5022,6 +5220,18 @@ function New-DailyChangeMarkdown {
   $entityText = if ($entityRows.Count -gt 0) {
     (@($entityRows | Select-Object -First 3 | ForEach-Object { "$(Get-ObjectValue -Object $_ -Name 'entity') ($(Get-ObjectValue -Object $_ -Name 'direction'))" }) -join "; ")
   } else { "No major entity movement detected." }
+  $lifecycleText = if ($escalatingLifecycleRows.Count -gt 0) {
+    "Escalating: " + ((@($escalatingLifecycleRows | Select-Object -First 2 | ForEach-Object { Get-ObjectValue -Object $_ -Name "narrative" })) -join "; ")
+  }
+  elseif ($reappearingLifecycleRows.Count -gt 0) {
+    "Reappearing: " + ((@($reappearingLifecycleRows | Select-Object -First 2 | ForEach-Object { Get-ObjectValue -Object $_ -Name "narrative" })) -join "; ")
+  }
+  elseif ($fadingLifecycleRows.Count -gt 0) {
+    "Fading/not retained: " + ((@($fadingLifecycleRows | Select-Object -First 2 | ForEach-Object { Get-ObjectValue -Object $_ -Name "narrative" })) -join "; ")
+  }
+  else {
+    "No major lifecycle alert detected."
+  }
 
   $lines.Add("### Key Changes")
   $lines.Add("")
@@ -5030,6 +5240,7 @@ function New-DailyChangeMarkdown {
   $lines.Add("- Declining / not retained narratives: $decliningText")
   $lines.Add("- Source framing shift: $sourceText")
   $lines.Add("- Entity movement: $entityText")
+  $lines.Add("- Narrative lifecycle alert: $lifecycleText")
   $lines.Add("")
   $lines.Add("### Narrative Movement")
   $lines.Add("")
@@ -5054,6 +5265,31 @@ function New-DailyChangeMarkdown {
     }
   }
 
+  $lines.Add("")
+  $lines.Add("")
+  $lines.Add("### Narrative Lifecycle")
+  $lines.Add("")
+  if ($lifecycle -and [bool](Get-ObjectValue -Object $lifecycle -Name "available")) {
+    $archiveDays = Get-ObjectValue -Object $lifecycle -Name "archive_days_available"
+    $lookbackDays = Get-ObjectValue -Object $lifecycle -Name "lookback_days"
+    $lines.Add("Lifecycle basis: $archiveDays archived day(s) available in the last $lookbackDays days.")
+    $lines.Add("")
+    $lines.Add("| Narrative | Lifecycle | First Seen | Last Prior | Current Records | Recent Avg | Interpretation |")
+    $lines.Add("| --- | --- | --- | --- | ---: | ---: | --- |")
+    if ($lifecycleRows.Count -eq 0) {
+      $lines.Add("| No lifecycle movement detected | - | - | - | 0 | 0 | Today's validated narratives did not produce a comparable lifecycle signal. |")
+    }
+    else {
+      foreach ($row in @($lifecycleRows | Select-Object -First 12)) {
+        $lines.Add("| $(ConvertTo-MarkdownCell (Get-ObjectValue -Object $row -Name 'narrative')) | $(ConvertTo-MarkdownCell (Get-ObjectValue -Object $row -Name 'lifecycle_status')) | $(ConvertTo-MarkdownCell (Get-ObjectValue -Object $row -Name 'first_seen_date')) | $(ConvertTo-MarkdownCell (Get-ObjectValue -Object $row -Name 'last_seen_prior_date')) | $(ConvertTo-MarkdownCell (Get-ObjectValue -Object $row -Name 'current_record_count')) | $(ConvertTo-MarkdownCell (Get-ObjectValue -Object $row -Name 'recent_average_records')) | $(ConvertTo-MarkdownCell (Get-ObjectValue -Object $row -Name 'interpretation')) |")
+      }
+    }
+  }
+  else {
+    $lifecycleNote = Get-ObjectValue -Object $lifecycle -Name "note"
+    if (-not $lifecycleNote) { $lifecycleNote = "Narrative lifecycle tracking needs archived daily intelligence JSON files." }
+    $lines.Add($lifecycleNote)
+  }
   $lines.Add("")
   $lines.Add("### Source Framing Shifts")
   $lines.Add("")
@@ -8755,7 +8991,7 @@ function Add-CompactAppendix {
       continue
     }
     $excerpt = [string]$cleanExcerpt.cleaned_excerpt
-    $boilerplateRegex = "(?i)(fox news channel offers|newsletter signup|subscribe to continue|cookie settings|enable javascript|contributed reporting|contributed to this report|is\s+[^.]{0,90}nbc news[’']?\s+senior white house correspondent|is nbc news.?s senior white house correspondent|is\s+(?:a|an|the)?\s*[^.]{0,90}\b(correspondent|reporter|editor|producer|writer)\b\s+(for|at|with)\s+(nbc news|cnn|fox news|ap|the associated press|bbc news|reuters)|platforms editor for nbc news|asia digital editor for nbc news|breaking news reporter for nbc news)"
+    $boilerplateRegex = "(?i)(fox news channel offers|newsletter signup|subscribe to continue|cookie settings|enable javascript|contributed reporting|contributed to this report|is\s+[^.]{0,90}nbc news['']?\s+senior white house correspondent|is nbc news.?s senior white house correspondent|is\s+(?:a|an|the)?\s*[^.]{0,90}\b(correspondent|reporter|editor|producer|writer)\b\s+(for|at|with)\s+(nbc news|cnn|fox news|ap|the associated press|bbc news|reuters)|platforms editor for nbc news|asia digital editor for nbc news|breaking news reporter for nbc news)"
     if ($excerpt -and $excerpt -match $boilerplateRegex) {
       $excerpt = if ($articleText -and $articleText -notmatch $boilerplateRegex) { $articleText } else { $description }
     }
@@ -9683,3 +9919,6 @@ if (Test-Path -LiteralPath $reportQualityScorePath -PathType Leaf) {
 if (-not $NoQualityDashboard -and (Test-Path -LiteralPath $qualityDashboardPath -PathType Leaf)) {
   Write-Host "Quality dashboard: $qualityDashboardPath"
 }
+
+
+
