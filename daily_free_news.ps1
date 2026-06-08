@@ -3,6 +3,8 @@ param(
   [datetime] $ReportDate = (Get-Date).Date,
 
   [switch] $Fast,
+  [ValidateSet("Fast", "Medium", "Long")]
+  [string] $Profile = "",
   [switch] $UseNewsApi,
   [switch] $NewsApiOnly,
   [switch] $UseLocalAi,
@@ -78,6 +80,123 @@ function Assert-Script {
   }
 }
 
+function Get-ReportProfileDefaults {
+  param(
+    [ValidateSet("Fast", "Medium", "Long")]
+    [string] $Profile
+  )
+
+  switch ($Profile) {
+    "Fast" {
+      return [ordered]@{
+        OllamaModel = "phi3"
+        MaxArticlesPerSource = 4
+        MaxArticleChars = 4000
+        NewsApiPageSize = 15
+        AnalysisTopItems = 6
+        MaxQualityRecords = 20
+        ReportArticleExcerptChars = 300
+        MaxAppendixRecords = 15
+        LocalAiMaxInputChars = 8000
+        LocalAiMaxPreparedChars = 8000
+        LocalAiMaxChunks = 2
+        LocalAiMaxOutputTokens = 1000
+        LocalAiFinalOutputTokens = 4200
+        LocalAiMaxFieldChars = 650
+        OllamaTimeoutSec = 180
+        MaxTotalRecords = 25
+      }
+    }
+    "Medium" {
+      return [ordered]@{
+        OllamaModel = "llama3.1:8b"
+        UseExpandedSources = $true
+        UseInternationalSources = $true
+        UseFinancialSources = $true
+        UsePolicySources = $true
+        MaxArticlesPerSource = 5
+        MaxTotalRecords = 35
+        MaxQualityRecords = 25
+        MaxArticleChars = 7000
+        NewsApiPageSize = 25
+        AnalysisTopItems = 10
+        ReportArticleExcerptChars = 360
+        MaxAppendixRecords = 18
+        LocalAiMaxInputChars = 14000
+        LocalAiMaxPreparedChars = 14000
+        LocalAiMaxChunks = 1
+        LocalAiMaxOutputTokens = 2200
+        LocalAiFinalOutputTokens = 5500
+        LocalAiMaxFieldChars = 1000
+        OllamaTimeoutSec = 900
+      }
+    }
+    "Long" {
+      return [ordered]@{
+        OllamaModel = "llama3.1:8b"
+        UseExpandedSources = $true
+        UseInternationalSources = $true
+        UseFinancialSources = $true
+        UsePolicySources = $true
+        UseMetadataSources = $true
+        MaxArticlesPerSource = 6
+        MaxTotalRecords = 50
+        MaxQualityRecords = 30
+        MaxArticleChars = 9000
+        NewsApiPageSize = 35
+        AnalysisTopItems = 12
+        ReportArticleExcerptChars = 400
+        MaxAppendixRecords = 20
+        LocalAiMaxInputChars = 18000
+        LocalAiMaxPreparedChars = 18000
+        LocalAiMaxChunks = 1
+        LocalAiMaxOutputTokens = 2600
+        LocalAiFinalOutputTokens = 6500
+        LocalAiMaxFieldChars = 1300
+        OllamaTimeoutSec = 1200
+      }
+    }
+  }
+}
+
+function Get-EffectiveReportProfile {
+  param(
+    [bool] $FastMode,
+    [AllowNull()][string] $RequestedProfile
+  )
+
+  $normalizedProfile = ""
+  if (-not [string]::IsNullOrWhiteSpace($RequestedProfile)) {
+    $normalizedProfile = $RequestedProfile.Trim()
+  }
+
+  if ($FastMode) {
+    if ($normalizedProfile -and $normalizedProfile -ne "Fast") {
+      throw "-Fast cannot be combined with -Profile $normalizedProfile. Use -Profile Fast or remove -Fast."
+    }
+    return "Fast"
+  }
+
+  return $normalizedProfile
+}
+
+function Apply-ReportProfileDefaults {
+  param(
+    [AllowNull()][string] $Profile,
+    [System.Collections.IDictionary] $BoundParameters
+  )
+
+  if ([string]::IsNullOrWhiteSpace($Profile)) {
+    return
+  }
+
+  $defaults = Get-ReportProfileDefaults -Profile $Profile
+  foreach ($key in $defaults.Keys) {
+    if (-not $BoundParameters.ContainsKey([string]$key)) {
+      Set-Variable -Name ([string]$key) -Value $defaults[$key] -Scope Script
+    }
+  }
+}
 function Get-RelativeArtifactPath {
   param(
     [string] $WorkspaceRoot,
@@ -6698,6 +6817,34 @@ function New-FinalReportStats {
   return [pscustomobject]$stats
 }
 
+function Test-RejectedNarrativeMentionAllowed {
+  param(
+    [string] $Markdown,
+    [string] $NarrativeName
+  )
+
+  if ([string]::IsNullOrWhiteSpace($Markdown) -or [string]::IsNullOrWhiteSpace($NarrativeName)) {
+    return $true
+  }
+
+  $matches = [regex]::Matches($Markdown, [regex]::Escape($NarrativeName), [System.Text.RegularExpressions.RegexOptions]::IgnoreCase)
+  if ($matches.Count -eq 0) {
+    return $true
+  }
+
+  foreach ($match in $matches) {
+    $start = [Math]::Max(0, $match.Index - 260)
+    $end = [Math]::Min($Markdown.Length, $match.Index + $match.Length + 260)
+    $context = $Markdown.Substring($start, $end - $start)
+
+    $allowedHistoricalContext = $context -match "(?is)(declining\s*/\s*not\s+retained|fading\s*/?\s*not\s+retained|not\s+retained\s+(?:as|by|today|in)|present\s+in\s+(?:the\s+)?(?:latest\s+)?prior\s+archive|previous\s+archived?\s+report|prior\s+archive|narrative\s+lifecycle|narrative\s+movement|what\s+changed\s+since\s+yesterday|dropped)"
+    if (-not $allowedHistoricalContext) {
+      return $false
+    }
+  }
+
+  return $true
+}
 function Test-FinalNarrativeIntegrity {
   param(
     [object] $AnalysisJson,
@@ -6730,7 +6877,7 @@ function Test-FinalNarrativeIntegrity {
     foreach ($story in @(Get-ObjectValue -Object $AnalysisJson -Name "rejected_stories")) {
       $name = Get-NarrativeTitle -Narrative $story
       if ([string]::IsNullOrWhiteSpace($name)) { continue }
-      if ($analysisMarkdown -match "(?i)$([regex]::Escape($name))") {
+      if (-not (Test-RejectedNarrativeMentionAllowed -Markdown $analysisMarkdown -NarrativeName $name)) {
         $failures.Add("rejected story appears in final markdown: $name")
       }
       elseif ($appendixMarkdown -match "(?im)^\s*##\s*$([regex]::Escape($name))\s*$") {
@@ -9359,32 +9506,18 @@ function Add-CompactAppendix {
   Add-Content -LiteralPath $Path -Value ($lines -join "`n") -Encoding UTF8
 }
 
-if ($Fast) {
-  if (-not $PSBoundParameters.ContainsKey("OllamaModel")) { $OllamaModel = "phi3" }
-  if (-not $PSBoundParameters.ContainsKey("MaxArticlesPerSource")) { $MaxArticlesPerSource = 4 }
-  if (-not $PSBoundParameters.ContainsKey("MaxArticleChars")) { $MaxArticleChars = 4000 }
-  if (-not $PSBoundParameters.ContainsKey("NewsApiPageSize")) { $NewsApiPageSize = 15 }
-  if (-not $PSBoundParameters.ContainsKey("AnalysisTopItems")) { $AnalysisTopItems = 6 }
-  if (-not $PSBoundParameters.ContainsKey("MaxQualityRecords")) { $MaxQualityRecords = 20 }
-  if (-not $PSBoundParameters.ContainsKey("ReportArticleExcerptChars")) { $ReportArticleExcerptChars = 300 }
-  if (-not $PSBoundParameters.ContainsKey("MaxAppendixRecords")) { $MaxAppendixRecords = 15 }
-  if (-not $PSBoundParameters.ContainsKey("LocalAiMaxInputChars")) { $LocalAiMaxInputChars = 8000 }
-  if (-not $PSBoundParameters.ContainsKey("LocalAiMaxPreparedChars")) { $LocalAiMaxPreparedChars = 8000 }
-  if (-not $PSBoundParameters.ContainsKey("LocalAiMaxChunks")) { $LocalAiMaxChunks = 2 }
-  if (-not $PSBoundParameters.ContainsKey("LocalAiMaxOutputTokens")) { $LocalAiMaxOutputTokens = 1000 }
-  if (-not $PSBoundParameters.ContainsKey("LocalAiFinalOutputTokens")) { $LocalAiFinalOutputTokens = 4200 }
-  if (-not $PSBoundParameters.ContainsKey("LocalAiMaxFieldChars")) { $LocalAiMaxFieldChars = 650 }
-  if (-not $PSBoundParameters.ContainsKey("OllamaTimeoutSec")) { $OllamaTimeoutSec = 180 }
-  if (-not $PSBoundParameters.ContainsKey("MaxTotalRecords")) { $MaxTotalRecords = 25 }
+$effectiveProfile = Get-EffectiveReportProfile -FastMode ([bool]$Fast) -RequestedProfile $Profile
+Apply-ReportProfileDefaults -Profile $effectiveProfile -BoundParameters $PSBoundParameters
+if ($effectiveProfile) {
+  Write-Host "Report profile: $effectiveProfile"
 }
 
-if (-not $Fast -and -not $PSBoundParameters.ContainsKey("MaxTotalRecords")) {
+if (-not $effectiveProfile -and -not $PSBoundParameters.ContainsKey("MaxTotalRecords")) {
   $MaxTotalRecords = 60
 }
-if (-not $Fast -and -not $PSBoundParameters.ContainsKey("MaxQualityRecords")) {
+if (-not $effectiveProfile -and -not $PSBoundParameters.ContainsKey("MaxQualityRecords")) {
   $MaxQualityRecords = 25
 }
-
 $scriptRoot = if ($PSScriptRoot) { $PSScriptRoot } else { (Get-Location).Path }
 Set-Location -LiteralPath $scriptRoot
 

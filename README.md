@@ -21,43 +21,42 @@ $env:NEWSAPI_KEY = "your-newsapi-key"
 ollama pull phi3
 ollama pull llama3.1:8b
 ```
-##  Fast Mode (Non-Functional Currently)
-```
-.\daily_free_news.ps1 `
-  -Fast `
-  -UseNewsApi `
-  -UseLocalAi `
-  -OllamaModel phi3
----------------------------------------------------------------------------------
+## Report Profiles
+Use report profiles for the normal daily workflow. Profiles apply the usual source, record, and local-AI settings automatically; any parameter you pass explicitly still overrides the profile default.
+
+### Fast Profile
+Best for quick checks and smaller reports. Defaults to `phi3`, but you can override the model.
+
+```powershell
+.\daily_free_news.ps1 -Profile Fast -UseNewsApi -UseLocalAi
 ```
 
-## Medium Mode (Recommended)
-```
----------------------------------------------------------------------------------
-.\daily_free_news.ps1 `
-  -UseNewsApi `
-  -UseLocalAi `
-  -OllamaModel llama3.1:8b `
-  -UseExpandedSources `
-  -UseInternationalSources `
-  -UseFinancialSources `
-  -UsePolicySources `
-  -MaxArticlesPerSource 5 `
-  -MaxTotalRecords 35 `
-  -MaxQualityRecords 25 `
-  -MaxArticleChars 7000 `
-  -NewsApiPageSize 25 `
-  -AnalysisTopItems 10 `
-  -LocalAiMaxInputChars 14000 `
-  -LocalAiMaxPreparedChars 14000 `
-  -LocalAiMaxChunks 1 `
-  -LocalAiMaxOutputTokens 2200 `
-  -LocalAiFinalOutputTokens 5500 `
-  -LocalAiMaxFieldChars 1000 `
-  -OllamaTimeoutSec 900
-  --------------------------------------------------------------------------------------------------------
+Legacy shortcut, still supported:
+
+```powershell
+.\daily_free_news.ps1 -Fast -UseNewsApi -UseLocalAi
 ```
 
+### Medium Profile (Recommended)
+Best daily-use balance of source breadth, quality filtering, and generation time.
+
+```powershell
+.\daily_free_news.ps1 -Profile Medium -UseNewsApi -UseLocalAi
+```
+
+### Long Profile
+Best when you want a deeper report with more retained records and metadata sources.
+
+```powershell
+.\daily_free_news.ps1 -Profile Long -UseNewsApi -UseLocalAi
+```
+
+### Override A Profile Default
+Explicit parameters win over profile defaults:
+
+```powershell
+.\daily_free_news.ps1 -Profile Medium -UseNewsApi -UseLocalAi -MaxQualityRecords 30 -OllamaModel llama3.1:8b
+```
 ## Quality Regression Tests
 
 Run these before committing bigger changes. They do not scrape live sites or call Ollama.
@@ -173,35 +172,6 @@ When `-KeepDebugFiles` is enabled, inspect:
 
 The quality dashboard includes a `Narrative Identity Engine` section showing old title, new title, identity category, confidence, dominant signals, title validation, and category regression checks.
 
-## Long Mode
-```
-----------------------------------------------------
-.\daily_free_news.ps1 `
-  -UseNewsApi `
-  -UseLocalAi `
-  -OllamaModel llama3.1:8b `
-  -UseExpandedSources `
-  -UseInternationalSources `
-  -UseFinancialSources `
-  -UsePolicySources `
-  -UseMetadataSources `
-  -MaxArticlesPerSource 6 `
-  -MaxTotalRecords 40 `
-  -MaxQualityRecords 30 `
-  -MaxArticleChars 9000 `
-  -NewsApiPageSize 35 `
-  -AnalysisTopItems 12 `
-  -ReportArticleExcerptChars 360 `
-  -MaxAppendixRecords 18 `
-  -LocalAiMaxInputChars 18000 `
-  -LocalAiMaxPreparedChars 18000 `
-  -LocalAiMaxChunks 1 `
-  -LocalAiMaxOutputTokens 2200 `
-  -LocalAiFinalOutputTokens 5000 `
-  -LocalAiMaxFieldChars 1300 `
-  -OllamaTimeoutSec 1200
-  --------------------------------------------------------------------------------------------------------
-```
 ## Overview
 This project collects multi-source news data, follows article links, extracts
 readable article text and metadata, runs pre-AI quality analysis, and creates
