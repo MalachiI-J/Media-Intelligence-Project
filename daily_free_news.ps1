@@ -1,4 +1,4 @@
-﻿[CmdletBinding()]
+[CmdletBinding()]
 param(
   [datetime] $ReportDate = (Get-Date).Date,
 
@@ -3498,6 +3498,7 @@ function New-ReportQualityScore {
   }
   if ($null -eq $laneConsistencyCheck) {
     $laneConsistencyCheck = New-LaneConsistencyCheck -AnalysisJson $AnalysisJson -EvidenceUtilizationRows $evidenceUtilizationRows
+  }
   $watchlistNarratives = @((Get-ObjectValue -Object $AnalysisJson -Name "watchlist_narratives") | Where-Object { $null -ne $_ })
   if ($watchlistNarratives.Count -eq 0) {
     $watchlistNarratives = @(New-EvidencePromotionWatchlist -AnalysisJson $AnalysisJson -ArticleDispositionRows @($articleDispositionRows) -NarrativeCandidateRows @($narrativeCandidateRows) -EvidenceUtilizationRows @($evidenceUtilizationRows) -Limit 5)
@@ -3648,7 +3649,6 @@ function New-ReportQualityScore {
   if ($evidencePromotionTransparencyScore -le 0) { $evidencePromotionTransparencyScore = 0.0 }
   $watchlistCandidateCount = [int](Get-ObjectNumber -Object $evidencePromotionSummary -Names @("watchlist_candidate_count"))
   $promotionBlockerCount = [int](Get-ObjectNumber -Object $evidencePromotionSummary -Names @("promotion_blocker_count"))
-  $rejectedAfterValidationRows = @($evidenceUtilizationRows | Where-Object { $_.final_lane -eq "Rejected After Validation" })
   $weakEvidenceTopStories = @($integrityRows | Where-Object {
       [bool]$_.is_top_story -and
       [bool]$_.validated -and
@@ -9286,8 +9286,8 @@ function New-EvidencePromotionWatchlist {
 
   $eligibleRows = @(
     foreach ($row in @($EvidenceUtilizationRows)) {
-      $lane = [string](Get-ObjectValue -Object $row -Name "final_lane")
-      if ($lane -notin @("Emerging Signal", "Near-Miss Narrative", "Orphan Monitoring", "Rejected After Validation")) { continue }
+      $lane = Normalize-NarrativeLane ([string](Get-ObjectValue -Object $row -Name "final_lane"))
+      if ($lane -notin @("Emerging Signal", "Near-Miss", "Orphan Monitoring", "Rejected")) { continue }
       $title = [string](Get-ObjectValue -Object $row -Name "article_title")
       if (Test-PromotionMetadataLeakageTitle -Title $title) { continue }
       $decision = [string](Get-ObjectValue -Object $row -Name "final_decision")
@@ -10096,6 +10096,7 @@ function New-FinalReportState {
   }
   if ($null -eq $laneConsistencyCheck) {
     $laneConsistencyCheck = New-LaneConsistencyCheck -AnalysisJson $AnalysisJson -EvidenceUtilizationRows $evidenceUtilizationRows
+  }
   $watchlistNarratives = @((Get-ObjectValue -Object $AnalysisJson -Name "watchlist_narratives") | Where-Object { $null -ne $_ })
   if ($watchlistNarratives.Count -eq 0) {
     $watchlistNarratives = @(New-EvidencePromotionWatchlist -AnalysisJson $AnalysisJson -ArticleDispositionRows @($ArticleDispositionRows) -NarrativeCandidateRows @($NarrativeCandidateRows) -EvidenceUtilizationRows @($evidenceUtilizationRows) -Limit 5)
