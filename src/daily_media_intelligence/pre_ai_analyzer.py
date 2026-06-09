@@ -444,7 +444,7 @@ def cluster_promotion_status(items: list[SemanticRecord], evidence_strength: str
     if evidence_strength == "Weak" and avg_relevance >= 30:
         return "Emerging Signal"
     if len(items) >= 2 or avg_relevance >= 25:
-        return "Near-Miss Narrative"
+        return "Near-Miss"
     return "Rejected After Assembly"
 
 
@@ -571,6 +571,8 @@ IDENTITY_RULES: dict[str, tuple[str, ...]] = {
     ),
     "Technology / AI Regulation": (
         "ai",
+        "openai",
+        "ipo",
         "artificial intelligence",
         "model",
         "algorithm",
@@ -605,6 +607,7 @@ ARTICLE_CATEGORY_TO_IDENTITY = {
     "Judicial/political conflict": "Legal / Judicial Conflict",
     "Diplomacy/sanctions signal": "Diplomatic Negotiation",
     "Immigration enforcement pressure": "Immigration / Civil Rights",
+    "Technology / AI Regulation": "Technology / AI Regulation",
 }
 
 GENERAL_TITLE_TERMS = {
@@ -645,7 +648,7 @@ TITLE_TERMS_BY_CATEGORY = {
     "Immigration / Civil Rights": {"immigration", "enforcement", "civil", "rights", "border", "asylum", "deportation"},
     "Energy / Oil Markets": {"oil", "energy", "market", "markets", "supply", "volatility", "shipping", "hormuz"},
     "Public Health": {"public", "health", "outbreak", "warning", "epidemic", "disease"},
-    "Technology / AI Regulation": {"technology", "regulation", "artificial", "intelligence", "model", "chip", "cybersecurity"},
+    "Technology / AI Regulation": {"technology", "regulation", "artificial", "intelligence", "ai", "openai", "ipo", "model", "chip", "semiconductor", "cybersecurity", "data center"},
     "Election / Political Transition": {"election", "runoff", "political", "transition", "presidency", "government"},
 }
 
@@ -1025,7 +1028,7 @@ def candidate_narratives_from_clusters(clusters: list[Any], records: list[Semant
         if identity["identity_confidence"] == "Invalid":
             promotion_status = "Rejected After Assembly"
         elif identity["identity_confidence"] == "Low" and promotion_status == "Top Story Candidate":
-            promotion_status = "Near-Miss Narrative"
+            promotion_status = "Near-Miss"
         elif not identity["title_validation_passed"] and promotion_status == "Top Story Candidate":
             promotion_status = "Other Notable Development"
         for record in items:

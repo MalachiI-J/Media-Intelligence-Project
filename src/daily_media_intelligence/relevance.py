@@ -11,7 +11,7 @@ BOILERPLATE_RE = re.compile(
     r"(fox news channel offers its audiences|marlene lenthang is a breaking news reporter|"
     r"jennifer jett is the asia digital editor|is the asia digital editor for nbc news|"
     r"is a breaking news reporter for nbc news|platforms editor for nbc news|"
-    r"is\s+[^.]{0,90}nbc news[’']?\s+senior white house correspondent|"
+    r"is\s+[^.]{0,90}nbc news[â€™']?\s+senior white house correspondent|"
     r"is nbc news.?s\s+senior white house correspondent|"
     r"is\s+(?:a|an|the)?\s*[^.]{0,90}\b(?:correspondent|reporter|editor|producer|writer)\b\s+(?:for|at|with)\s+(?:nbc news|cnn|fox news|ap|the associated press|bbc news|reuters)|"
     r"contributed reporting|contributed to this report|"
@@ -298,6 +298,10 @@ def validate_category(text: str, entities: list[dict[str, str]] | None = None) -
     ):
         add("Immigration enforcement pressure", 61.0, ["immigration keyword", "policy/legal validation"])
 
+    if has(r"\b(openai|ipo|artificial intelligence|ai\b|semiconductor|chip|chips|cybersecurity|cyber|data center|data centre|model|algorithm|tech regulation)\b") and has(
+        r"\b(openai|ipo|market|markets|investment|regulation|security|infrastructure|model|technology|tech|chip|semiconductor|cyber|data center|data centre)\b"
+    ):
+        add("Technology / AI Regulation", 68.0, ["technology/AI keyword", "economic/security validation"])
     if not candidates:
         return CategoryResult("Low-confidence miscellaneous article", 0.0, [], False)
 

@@ -840,15 +840,34 @@ $evidenceCandidateRows = @(
 $evidenceRows = @(Get-EvidenceUtilizationRows -AnalysisJson ([pscustomobject][ordered]@{}) -ArticleDispositionRows $evidenceDispositionRows -NarrativeCandidateRows $evidenceCandidateRows)
 $evidenceSummary = Get-EvidenceUtilizationSummary -Rows $evidenceRows
 Assert-True -Condition (@($evidenceRows | Where-Object { $_.article_title -match "Author bio" }).Count -eq 0) -Message "Boilerplate rejected record was rescued into evidence utilization."
-Assert-True -Condition (@($evidenceRows | Where-Object { $_.final_lane -eq "Validated Top Story" }).Count -eq 1) -Message "Validated top story lane count is wrong."
+Assert-True -Condition (@($evidenceRows | Where-Object { $_.final_lane -eq "Top Story" }).Count -eq 1) -Message "Validated top story lane count is wrong."
 Assert-True -Condition (@($evidenceRows | Where-Object { $_.final_lane -eq "Other Notable Development" }).Count -eq 1) -Message "Other notable lane count is wrong."
 Assert-True -Condition (@($evidenceRows | Where-Object { $_.final_lane -eq "Emerging Signal" }).Count -eq 1) -Message "Emerging signal lane count is wrong."
-Assert-True -Condition (@($evidenceRows | Where-Object { $_.final_lane -eq "Near-Miss Narrative" }).Count -eq 2) -Message "Multi-source orphan cluster was not retained as a near-miss narrative."
+Assert-True -Condition (@($evidenceRows | Where-Object { $_.final_lane -eq "Near-Miss" }).Count -eq 2) -Message "Multi-source orphan cluster was not retained as a near-miss narrative."
 Assert-True -Condition (@($evidenceRows | Where-Object { $_.final_lane -eq "Orphan Monitoring" }).Count -eq 1) -Message "Single weak retained signal was not left in orphan monitoring."
-Assert-True -Condition (@($evidenceRows | Where-Object { $_.final_lane -eq "Rejected After Validation" }).Count -eq 1) -Message "Validation-stage rejection was not preserved."
+Assert-True -Condition (@($evidenceRows | Where-Object { $_.final_lane -eq "Rejected" }).Count -eq 1) -Message "Validation-stage rejection was not preserved."
 Assert-True -Condition ([int](Get-ObjectValue -Object $evidenceSummary -Name "retained_records") -eq 7) -Message "Retained evidence denominator is wrong."
 Assert-True -Condition ([int](Get-ObjectValue -Object $evidenceSummary -Name "used_evidence_count") -eq 5) -Message "Evidence utilization numerator does not include near-miss narratives."
 Assert-True -Condition ([double](Get-ObjectValue -Object $evidenceSummary -Name "utilization_rate") -ge 70) -Message "Evidence utilization rate did not count useful secondary lanes."
+$laneConsistencyFixture = [pscustomobject][ordered]@{
+  top_story_narratives = @([pscustomobject]@{ narrative = "Validated Iran talks story" })
+  other_notable_developments = @([pscustomobject]@{ narrative = "Other notable Ukraine diplomacy story" })
+  narrative_integrity = [pscustomobject][ordered]@{ emerging_signals = @([pscustomobject]@{ narrative = "Single-source ICE civil rights case" }) }
+}
+$laneReconciliationFixture = @(
+  [pscustomobject][ordered]@{ final_validation_lane = "Top Story" },
+  [pscustomobject][ordered]@{ final_validation_lane = "Other Notable Development" },
+  [pscustomobject][ordered]@{ final_validation_lane = "Emerging Signal" }
+)
+$laneConsistency = New-LaneConsistencyCheck -AnalysisJson $laneConsistencyFixture -EvidenceUtilizationRows $evidenceRows -NarrativeValidationReconciliationRows $laneReconciliationFixture
+Assert-True -Condition ([bool](Get-ObjectValue -Object $laneConsistency -Name "counts_match")) -Message "Lane consistency check did not pass for canonical lanes."
+$badLaneConsistencyFixture = [pscustomobject][ordered]@{
+  top_story_narratives = @()
+  other_notable_developments = @()
+  narrative_integrity = [pscustomobject][ordered]@{ emerging_signals = @() }
+}
+$badLaneConsistency = New-LaneConsistencyCheck -AnalysisJson $badLaneConsistencyFixture -EvidenceUtilizationRows $evidenceRows -NarrativeValidationReconciliationRows $laneReconciliationFixture
+Assert-True -Condition (-not [bool](Get-ObjectValue -Object $badLaneConsistency -Name "counts_match")) -Message "Lane consistency check did not fail on contradictory story counts."
 Assert-True -Condition (Test-PromotionMetadataLeakageTitle -Title "additionalTaxonomy") -Message "Metadata placeholder title was not detected."
 Assert-True -Condition (Test-PromotionMetadataLeakageTitle -Title "NBC News") -Message "Publisher-only title was not detected."
 Assert-True -Condition (Test-PromotionMetadataLeakageTitle -Title "Cookie settings") -Message "Cookie settings title was not detected."
@@ -1009,7 +1028,7 @@ $assemblyValidationAnalysis = [pscustomobject][ordered]@{
 }
 $assemblyReconciliationRows = @(Invoke-NarrativeValidationReconciliation -AnalysisJson $assemblyValidationAnalysis)
 Assert-True -Condition ($assemblyReconciliationRows.Count -eq 1) -Message "Narrative validation reconciliation did not produce a row for the strong assembly candidate."
-Assert-Matches -Text ([string](Get-ObjectValue -Object $assemblyReconciliationRows[0] -Name "final_validation_lane")) -Pattern "Validated Top Story" -Message "Strong assembly candidate was not promoted to a validated top story lane."
+Assert-Matches -Text ([string](Get-ObjectValue -Object $assemblyReconciliationRows[0] -Name "final_validation_lane")) -Pattern "Top Story" -Message "Strong assembly candidate was not promoted to a validated top story lane."
 Assert-True -Condition ([bool](Get-ObjectValue -Object $assemblyReconciliationRows[0] -Name "appears_in_report")) -Message "Validated top story reconciliation row was not marked visible in report."
 Assert-True -Condition (@((Get-ObjectValue -Object $assemblyValidationAnalysis -Name "top_story_narratives") | Where-Object { $null -ne $_ }).Count -ge 1) -Message "Validated top story was not materialized into top_story_narratives."
 Assert-True -Condition (@((Get-ObjectValue -Object $assemblyValidationAnalysis -Name "validated_stories") | Where-Object { $null -ne $_ }).Count -ge 1) -Message "Validated top story was not materialized into validated_stories."

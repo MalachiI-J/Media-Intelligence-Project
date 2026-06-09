@@ -9,6 +9,7 @@ from tempfile import TemporaryDirectory
 
 from daily_media_intelligence.clustering import DEFAULT_MODEL
 from daily_media_intelligence.pre_ai_analyzer import build_output, main as pre_ai_main
+from daily_media_intelligence.relevance import validate_category
 
 
 FIXTURE = Path(__file__).parent / "fixtures" / "pre_ai_quality_fixture.csv"
@@ -360,7 +361,7 @@ class PreAiQualityRegressionTests(unittest.TestCase):
         self.assertIn(ukraine_candidates[0]["evidence_strength"], {"Moderate", "Strong", "Very Strong"})
         self.assertIn(
             ukraine_candidates[0]["promotion_status"],
-            {"Top Story Candidate", "Other Notable Development", "Near-Miss Narrative"},
+            {"Top Story Candidate", "Other Notable Development", "Near-Miss"},
         )
 
         low_confidence_assembled = [
@@ -468,6 +469,17 @@ class PreAiQualityRegressionTests(unittest.TestCase):
         self.assertIn(ukraine_candidates[0]["identity_confidence"], {"High", "Moderate"})
         rescues = output["narrative_identity"]["identity_rescues"]
         self.assertTrue(any("Ukraine" in rescue["article_title"] for rescue in rescues))
+
+
+
+    def test_openai_ipo_validates_as_technology(self) -> None:
+        result = validate_category(
+            "OpenAI plans an IPO as investors assess artificial intelligence model infrastructure, market demand, and technology regulation.",
+            entities=[{"text": "OpenAI", "type": "COMPANY"}],
+        )
+        self.assertEqual(result.label, "Technology / AI Regulation")
+        self.assertGreaterEqual(result.confidence, 70.0)
+        self.assertTrue(result.validated)
 
 
 if __name__ == "__main__":
