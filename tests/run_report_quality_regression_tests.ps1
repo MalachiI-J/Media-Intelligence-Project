@@ -1,4 +1,4 @@
-[CmdletBinding()]
+﻿[CmdletBinding()]
 param()
 
 $ErrorActionPreference = "Stop"
@@ -868,6 +868,65 @@ $badLaneConsistencyFixture = [pscustomobject][ordered]@{
 }
 $badLaneConsistency = New-LaneConsistencyCheck -AnalysisJson $badLaneConsistencyFixture -EvidenceUtilizationRows $evidenceRows -NarrativeValidationReconciliationRows $laneReconciliationFixture
 Assert-True -Condition (-not [bool](Get-ObjectValue -Object $badLaneConsistency -Name "counts_match")) -Message "Lane consistency check did not fail on contradictory story counts."
+Assert-True -Condition (Test-PromotionMetadataLeakageTitle -Title "additionalTaxonomy") -Message "Metadata placeholder title was not detected."
+Assert-True -Condition (Test-PromotionMetadataLeakageTitle -Title "NBC News") -Message "Publisher-only title was not detected."
+Assert-True -Condition (Test-PromotionMetadataLeakageTitle -Title "Cookie settings") -Message "Cookie settings title was not detected."
+
+$watchlistRows = @(New-EvidencePromotionWatchlist -AnalysisJson ([pscustomobject][ordered]@{}) -ArticleDispositionRows $evidenceDispositionRows -NarrativeCandidateRows $evidenceCandidateRows -EvidenceUtilizationRows $evidenceRows -Limit 5)
+$energyWatchlist = @($watchlistRows | Where-Object { [string](Get-ObjectValue -Object $_ -Name "candidate_title") -match "Energy / Oil Markets" })
+Assert-True -Condition ($energyWatchlist.Count -eq 1) -Message "Multi-source orphan energy cluster was not converted into a watchlist candidate."
+Assert-True -Condition ([double](Get-ObjectValue -Object $energyWatchlist[0] -Name "promotion_readiness_score") -ge 60) -Message "Multi-source watchlist candidate did not receive a meaningful promotion readiness score."
+Assert-Matches -Text ([string](Get-ObjectValue -Object $energyWatchlist[0] -Name "status")) -Pattern "Watchlist|Near Promotion|Monitor" -Message "Multi-source watchlist candidate received an invalid status."
+Assert-Matches -Text ([string](Get-ObjectValue -Object $energyWatchlist[0] -Name "promotion_blocker")) -Pattern ".+" -Message "Watchlist candidate did not include a promotion blocker."
+Assert-Matches -Text ([string](Get-ObjectValue -Object $energyWatchlist[0] -Name "needed_for_promotion")) -Pattern ".+" -Message "Watchlist candidate did not explain what is needed for promotion."
+Assert-True -Condition (@($watchlistRows | Where-Object { [string](Get-ObjectValue -Object $_ -Name "candidate_title") -match "Author bio|additionalTaxonomy" }).Count -eq 0) -Message "Boilerplate or metadata placeholder was rescued into the watchlist."
+
+$highImpactRows = @($evidenceRows) + @(
+  [pscustomobject][ordered]@{
+    article_title = "7.8 magnitude earthquake in Philippines triggers tsunami evacuations"
+    source = "AP News"
+    source_group = "wire_institutional"
+    source_role = "primary_grounding"
+    access_status = "full_text"
+    relevance_score = 45
+    category = "Disaster / Public Safety"
+    category_confidence = 45
+    candidate_narrative = "Philippines Earthquake and Tsunami"
+    shared_entities = "Philippines"
+    shared_countries = "Philippines"
+    final_lane = "Orphan Monitoring"
+    final_decision = "Orphan Candidate"
+    primary_reason = "Category confidence below threshold"
+    evidence_lane_reason = "High-impact disaster signal retained for monitoring."
+    reason_not_used = "Single-source only"
+  }
+)
+$highImpactWatchlist = @(New-EvidencePromotionWatchlist -AnalysisJson ([pscustomobject][ordered]@{}) -ArticleDispositionRows $evidenceDispositionRows -NarrativeCandidateRows $evidenceCandidateRows -EvidenceUtilizationRows $highImpactRows -Limit 8)
+$earthquakeWatch = @($highImpactWatchlist | Where-Object { [string](Get-ObjectValue -Object $_ -Name "candidate_title") -match "Philippines Earthquake" })
+Assert-True -Condition ($earthquakeWatch.Count -eq 1) -Message "High-impact single-source disaster signal was not retained for watchlist monitoring."
+Assert-Matches -Text ([string](Get-ObjectValue -Object $earthquakeWatch[0] -Name "needed_for_promotion")) -Pattern "override validation|corroborating source" -Message "High-impact single-source signal did not explain override/corroboration need."
+Assert-True -Condition (-not ([string](Get-ObjectValue -Object $earthquakeWatch[0] -Name "status") -match "Top Story")) -Message "High-impact single-source watchlist signal was incorrectly promoted to a top story."
+
+$watchlistSummary = Get-EvidencePromotionSummary -WatchlistNarratives $watchlistRows -EvidenceUtilizationRows $evidenceRows
+Assert-True -Condition ([int](Get-ObjectValue -Object $watchlistSummary -Name "watchlist_candidate_count") -ge 1) -Message "Evidence Promotion summary did not count watchlist candidates."
+Assert-True -Condition ([double](Get-ObjectValue -Object $watchlistSummary -Name "evidence_promotion_transparency_score") -gt 0) -Message "Evidence Promotion transparency score was not calculated."
+
+$watchlistMarkdownAnalysis = [pscustomobject][ordered]@{
+  final_report_state = [pscustomobject][ordered]@{
+    watchlist_narratives = @($watchlistRows)
+    evidence_promotion = $watchlistSummary
+  }
+  watchlist_narratives = @($watchlistRows)
+}
+$watchlistMarkdown = Insert-WatchlistMarkdown -Markdown "# 1. Executive Summary`n`nBody`n`n# Emerging Signals`n`nNone.`n`n# 3. Cross-Source Framing & Narrative Analysis`n`nBody" -AnalysisJson $watchlistMarkdownAnalysis
+Assert-Matches -Text $watchlistMarkdown -Pattern "(?im)^#\s*Watchlist:\s*Near-Promotion Narratives\b" -Message "Watchlist section was not inserted into final markdown."
+Assert-Matches -Text $watchlistMarkdown -Pattern "Energy / Oil Markets" -Message "Watchlist markdown did not include the rescued energy candidate."
+Assert-NotMatches -Text $watchlistMarkdown -Pattern "additionalTaxonomy|Author bio should not be rescued" -Message "Watchlist markdown included metadata or boilerplate evidence."
+
+$watchlistDispositionRows = @(Add-WatchlistFieldsToArticleDispositionRows -Rows @($evidenceDispositionRows) -WatchlistNarratives @($watchlistRows))
+$energyDisposition = @($watchlistDispositionRows | Where-Object { [string](Get-ObjectValue -Object $_ -Name "title") -match "Oil market watches" })
+Assert-True -Condition ($energyDisposition.Count -eq 1 -and [bool](Get-ObjectValue -Object $energyDisposition[0] -Name "watchlist_candidate_true_false")) -Message "Article disposition rows did not expose watchlist candidate status."
+Assert-Matches -Text ([string](Get-ObjectValue -Object $energyDisposition[0] -Name "needed_for_promotion")) -Pattern ".+" -Message "Article disposition watchlist fields did not include promotion needs."
 
 $assemblyRecord1 = [pscustomobject][ordered]@{
   title = "Ukraine diplomacy track draws sanctions talks"
