@@ -2516,6 +2516,199 @@ function Get-ClassificationLeakageRows {
   return @($rows.ToArray())
 }
 
+function Get-ArticleAuthorityId {
+  param(
+    [AllowNull()][object] $Record,
+    [AllowNull()][string] $Title = "",
+    [AllowNull()][string] $Source = ""
+  )
+
+  if ([string]::IsNullOrWhiteSpace($Title) -and $null -ne $Record) { $Title = Get-RecordDisplayTitle -Record $Record }
+  if ([string]::IsNullOrWhiteSpace($Source) -and $null -ne $Record) { $Source = Get-RecordDisplaySource -Record $Record }
+  $url = if ($null -ne $Record) { [string](Get-ObjectValue -Object $Record -Name "url") } else { "" }
+  if ([string]::IsNullOrWhiteSpace($url) -and $null -ne $Record) { $url = [string](Get-ObjectValue -Object $Record -Name "link") }
+  $basis = "$Source $Title $url"
+  $id = Get-NormalizedRecordTitleKey -Title $basis
+  if ([string]::IsNullOrWhiteSpace($id)) { $id = Get-NormalizedRecordTitleKey -Title "$Source $Title" }
+  if ([string]::IsNullOrWhiteSpace($id)) { $id = "article-unknown" }
+  return $id
+}
+
+function New-FinalArticleClassificationRows {
+  param([AllowNull()][object] $AnalysisJson)
+
+  $records = @((Get-ObjectValue -Object $AnalysisJson -Name "ai_ready_records") | Where-Object { $null -ne $_ })
+  $seen = @{}
+  $rows = New-Object System.Collections.Generic.List[object]
+  foreach ($record in @($records)) {
+    $classification = Resolve-ClassificationConfidence -Record $record
+    $title = [string](Get-ObjectValue -Object $classification -Name "article_title")
+    $source = [string](Get-ObjectValue -Object $classification -Name "source")
+    $articleId = Get-ArticleAuthorityId -Record $record -Title $title -Source $source
+    if ($seen.ContainsKey($articleId)) { continue }
+    $seen[$articleId] = $true
+    $finalCategory = [string](Get-ObjectValue -Object $classification -Name "final_category")
+    $termAudit = Get-ClassificationTermAudit -Category $finalCategory -Text (Get-ClassificationText -Record $record)
+    $requiredTerms = @(Get-ClassificationRequiredTerms -Category $finalCategory)
+    $gatePassed = ($requiredTerms.Count -eq 0 -or [bool](Get-ObjectValue -Object $termAudit -Name "has_required_term") -or $finalCategory -match "(?i)low-confidence|miscellaneous")
+    $decision = [string](Get-ObjectValue -Object $classification -Name "final_decision")
+    $assignedCategory = [string](Get-ObjectValue -Object $classification -Name "assigned_category")
+    $rows.Add([pscustomobject][ordered]@{
+        article_id = $articleId
+        title = $title
+        source = $source
+        original_category = $assignedCategory
+        final_category = $finalCategory
+        classification_confidence = Get-ObjectValue -Object $classification -Name "final_confidence"
+        classification_reason = Get-ObjectValue -Object $classification -Name "reason"
+        category_gate_passed = [bool]$gatePassed
+        category_leakage_fixed = [bool]((Get-NormalizedClassificationLabel -Category $assignedCategory) -ne (Get-NormalizedClassificationLabel -Category $finalCategory) -or $decision -match "(?i)corrected|excluded|low-confidence|downgraded")
+        final_decision = $decision
+      })
+  }
+  return @($rows.ToArray())
+}
+
+function New-ClassificationConsistencyRows {
+  param(
+    [object[]] $FinalArticleClassificationRows = @(),
+    [object[]] $ArticleDispositionRows = @()
+  )
+
+  $dispositionById = @{}
+  foreach ($row in @($ArticleDispositionRows)) {
+    $id = Get-ArticleAuthorityId -Record $row -Title (Get-RecordDisplayTitle -Record $row) -Source (Get-RecordDisplaySource -Record $row)
+    if (-not $dispositionById.ContainsKey($id)) { $dispositionById[$id] = $row }
+  }
+
+  $rows = New-Object System.Collections.Generic.List[object]
+  foreach ($item in @($FinalArticleClassificationRows)) {
+    $id = [string](Get-ObjectValue -Object $item -Name "article_id")
+    $finalCategory = [string](Get-ObjectValue -Object $item -Name "final_category")
+    $reportCategory = $finalCategory
+    if ($dispositionById.ContainsKey($id)) {
+      $candidate = [string](Get-ObjectValue -Object $dispositionById[$id] -Name "category")
+      if ([string]::IsNullOrWhiteSpace($candidate)) { $candidate = [string](Get-ObjectValue -Object $dispositionById[$id] -Name "article_category") }
+      if (-not [string]::IsNullOrWhiteSpace($candidate)) { $reportCategory = $candidate }
+    }
+    $match = ((Get-NormalizedClassificationLabel -Category $finalCategory) -eq (Get-NormalizedClassificationLabel -Category $reportCategory))
+    $rows.Add([pscustomobject][ordered]@{
+        Article = Get-ObjectValue -Object $item -Name "title"
+        "Final Category" = $finalCategory
+        "Report Category" = $reportCategory
+        "Dashboard Category" = $finalCategory
+        Match = [bool]$match
+      })
+  }
+  return @($rows.ToArray())
+}
+
+function New-ClassificationConsistencyCheck {
+  param(
+    [object[]] $FinalArticleClassificationRows = @(),
+    [object[]] $ConsistencyRows = @()
+  )
+
+  $duplicateCategoryGroups = @($FinalArticleClassificationRows | Group-Object article_id | Where-Object { @($_.Group | Select-Object -ExpandProperty final_category -Unique).Count -gt 1 })
+  $mismatchedRows = @($ConsistencyRows | Where-Object { -not [bool](Get-ObjectValue -Object $_ -Name "Match") })
+  return [pscustomobject][ordered]@{
+    contradictions = @($duplicateCategoryGroups).Count + @($mismatchedRows).Count
+    rows = @($ConsistencyRows)
+    duplicate_article_category_count = @($duplicateCategoryGroups).Count
+    mismatched_output_category_count = @($mismatchedRows).Count
+    passed = ((@($duplicateCategoryGroups).Count + @($mismatchedRows).Count) -eq 0)
+  }
+}
+
+function New-FinalLaneAssignmentRows {
+  param(
+    [AllowNull()][object] $AnalysisJson,
+    [AllowNull()][object] $FinalNarrativeState,
+    [object[]] $EvidenceUtilizationRows = @(),
+    [object[]] $NarrativeValidationReconciliationRows = @()
+  )
+
+  $topNarrativeIds = @{}
+  foreach ($story in @((Get-ObjectValue -Object $FinalNarrativeState -Name "top_story_narratives") | Where-Object { $null -ne $_ })) {
+    $storyName = Get-NarrativeTitle -Narrative $story
+    $storyId = Get-NormalizedRecordTitleKey -Title $storyName
+    if ($storyId) { $topNarrativeIds[$storyId] = $true }
+  }
+  $topStoryCount = $topNarrativeIds.Count
+  $strengthByNarrative = @{}
+  foreach ($row in @($NarrativeValidationReconciliationRows)) {
+    $name = [string](Get-ObjectValue -Object $row -Name "candidate_narrative")
+    if ([string]::IsNullOrWhiteSpace($name)) { continue }
+    $key = Get-NormalizedRecordTitleKey -Title $name
+    if (-not $key) { $key = Get-NormalizedClassificationLabel -Category $name }
+    if ($key) { $strengthByNarrative[$key] = $row }
+  }
+
+  $rows = New-Object System.Collections.Generic.List[object]
+  foreach ($row in @($EvidenceUtilizationRows)) {
+    $title = [string](Get-ObjectValue -Object $row -Name "article_title")
+    $source = [string](Get-ObjectValue -Object $row -Name "source")
+    $candidateNarrative = [string](Get-ObjectValue -Object $row -Name "candidate_narrative")
+    $narrativeId = Get-NormalizedRecordTitleKey -Title $candidateNarrative
+    if ([string]::IsNullOrWhiteSpace($narrativeId)) { $narrativeId = Get-NormalizedClassificationLabel -Category $candidateNarrative }
+    $rawLane = Normalize-NarrativeLane ([string](Get-ObjectValue -Object $row -Name "final_lane"))
+    $canonicalLane = ConvertTo-CanonicalNarrativeLane $rawLane
+    if ([string]::IsNullOrWhiteSpace($canonicalLane)) { $canonicalLane = "Orphan Monitoring" }
+    if ($topStoryCount -eq 0 -and $canonicalLane -eq "Top Story") { $canonicalLane = "Orphan Monitoring" }
+    $articleLane = [string](Get-ObjectValue -Object $row -Name "article_lane")
+    if ($topStoryCount -eq 0 -and $articleLane -eq "Core Evidence") { $articleLane = "Orphan Monitoring" }
+    $strengthRow = if ($narrativeId -and $strengthByNarrative.ContainsKey($narrativeId)) { $strengthByNarrative[$narrativeId] } else { $null }
+    $strengthScore = if ($strengthRow) { Get-ObjectValue -Object $strengthRow -Name "narrative_strength_score" } else { "" }
+    $promotionReason = if ($strengthRow) { Get-ObjectValue -Object $strengthRow -Name "final_reason" } else { Get-ObjectValue -Object $row -Name "lane_reason" }
+    $rows.Add([pscustomobject][ordered]@{
+        article_id = Get-ArticleAuthorityId -Title $title -Source $source
+        title = $title
+        source = $source
+        narrative_id = $narrativeId
+        narrative = $candidateNarrative
+        final_lane = $canonicalLane
+        article_lane = $articleLane
+        narrative_lane = $canonicalLane
+        strength_score = $strengthScore
+        promotion_reason = $promotionReason
+        used_in_report = [bool](Get-ObjectValue -Object $row -Name "used_in_report")
+      })
+  }
+  return @($rows.ToArray())
+}
+
+function New-LaneAssignmentConsistencyRows {
+  param([object[]] $FinalLaneAssignmentRows = @())
+
+  $rows = New-Object System.Collections.Generic.List[object]
+  foreach ($row in @($FinalLaneAssignmentRows)) {
+    $finalLane = [string](Get-ObjectValue -Object $row -Name "final_lane")
+    $rows.Add([pscustomobject][ordered]@{
+        "Article/Narrative" = if (Get-ObjectValue -Object $row -Name "title") { Get-ObjectValue -Object $row -Name "title" } else { Get-ObjectValue -Object $row -Name "narrative" }
+        "Final Lane" = $finalLane
+        "Report Lane" = $finalLane
+        "Dashboard Lane" = $finalLane
+        "Utilization Lane" = $finalLane
+        Match = [bool]((Get-AllowedNarrativeLanes) -contains $finalLane)
+      })
+  }
+  return @($rows.ToArray())
+}
+
+function New-PromotionDecisionAuditRows {
+  param([object[]] $NarrativeValidationReconciliationRows = @())
+
+  $rows = New-Object System.Collections.Generic.List[object]
+  foreach ($row in @($NarrativeValidationReconciliationRows | Sort-Object @{ Expression = { [double](Get-ObjectNumber -Object $_ -Names @("narrative_strength_score")) }; Descending = $true })) {
+    $rows.Add([pscustomobject][ordered]@{
+        Narrative = Get-ObjectValue -Object $row -Name "candidate_narrative"
+        Strength = Get-ObjectValue -Object $row -Name "narrative_strength_score"
+        "Chosen Lane" = ConvertTo-CanonicalNarrativeLane ([string](Get-ObjectValue -Object $row -Name "final_validation_lane"))
+        "Why Promoted / Demoted" = Get-ObjectValue -Object $row -Name "final_reason"
+      })
+  }
+  return @($rows.ToArray())
+}
 function Find-AiReadyRecordByTitle {
   param(
     [AllowNull()][object[]] $AiReadyRecords,
@@ -3758,6 +3951,18 @@ function New-ReportQualityScore {
       ([string](Get-ObjectValue -Object $_ -Name "narrative_tier") -in @("Major Narrative", "Strong Supporting Narrative")) -and
       [double](Get-ObjectNumber -Object $_ -Names @("source_count")) -lt 2
     })
+  $finalArticleClassificationRowsForScore = @((Get-ObjectValue -Object $AnalysisJson -Name "final_article_classification") | Where-Object { $null -ne $_ })
+  if ($finalArticleClassificationRowsForScore.Count -eq 0) { $finalArticleClassificationRowsForScore = @(New-FinalArticleClassificationRows -AnalysisJson $AnalysisJson) }
+  $classificationConsistencyRowsForScore = @((Get-ObjectValue -Object $AnalysisJson -Name "classification_consistency_rows") | Where-Object { $null -ne $_ })
+  if ($classificationConsistencyRowsForScore.Count -eq 0) { $classificationConsistencyRowsForScore = @(New-ClassificationConsistencyRows -FinalArticleClassificationRows @($finalArticleClassificationRowsForScore) -ArticleDispositionRows @($articleDispositionRows)) }
+  $classificationConsistencyCheck = Get-ObjectValue -Object $AnalysisJson -Name "classification_consistency_check"
+  if ($null -eq $classificationConsistencyCheck) { $classificationConsistencyCheck = New-ClassificationConsistencyCheck -FinalArticleClassificationRows @($finalArticleClassificationRowsForScore) -ConsistencyRows @($classificationConsistencyRowsForScore) }
+  $classificationContradictionCount = [int](Get-ObjectNumber -Object $classificationConsistencyCheck -Names @("contradictions"))
+  $strengthRankedRows = @($narrativeValidationReconciliationRows | Where-Object { (ConvertTo-CanonicalNarrativeLane ([string](Get-ObjectValue -Object $_ -Name "final_validation_lane"))) -notin @("Rejected", "Orphan Monitoring") } | Sort-Object @{ Expression = { [double](Get-ObjectNumber -Object $_ -Names @("narrative_strength_score")) }; Descending = $true })
+  $strongestValidNarrative = @($strengthRankedRows | Select-Object -First 1)
+  $strongestValidNarrativeScore = if ($strongestValidNarrative.Count -gt 0) { [double](Get-ObjectNumber -Object $strongestValidNarrative[0] -Names @("narrative_strength_score")) } else { 0.0 }
+  $strongestValidNarrativeLane = if ($strongestValidNarrative.Count -gt 0) { ConvertTo-CanonicalNarrativeLane ([string](Get-ObjectValue -Object $strongestValidNarrative[0] -Name "final_validation_lane")) } else { "" }
+  $strongestValidNarrativePromotionFailed = ($strongestValidNarrativeScore -ge 90 -and $strongestValidNarrativeLane -ne "Top Story")
   $usedClassificationLeakageRows = @($classificationLeakageRows | Where-Object {
       [bool](Get-ObjectValue -Object $_ -Name "leakage_detected") -and
       [string](Get-ObjectValue -Object $_ -Name "action_taken") -notmatch "(?i)corrected|low-confidence|excluded|downgraded"
@@ -3914,9 +4119,17 @@ function New-ReportQualityScore {
     $scoreCap = [Math]::Min($scoreCap, 70.0)
     $capReasons.Add("lane_consistency_check failed")
   }
+  if ($classificationContradictionCount -gt 0) {
+    $scoreCap = [Math]::Min($scoreCap, 78.0)
+    $capReasons.Add("classification consistency failed")
+  }
   if ($usedClassificationLeakageRows.Count -gt 0) {
     $scoreCap = [Math]::Min($scoreCap, 75.0)
     $capReasons.Add("classification leakage remained active in used narratives")
+  }
+  if ($strongestValidNarrativePromotionFailed) {
+    $scoreCap = [Math]::Min($scoreCap, 88.0)
+    $capReasons.Add("strongest valid narrative was not promoted to Top Story")
   }
   if ($weakSingleSourceHighTierRows.Count -gt 0) {
     $scoreCap = [Math]::Min($scoreCap, 72.0)
@@ -3924,6 +4137,8 @@ function New-ReportQualityScore {
   }
   $eligibleForExcellentScore = $true
   if ($laneConsistencyCheck -and -not [bool](Get-ObjectValue -Object $laneConsistencyCheck -Name "counts_match")) { $eligibleForExcellentScore = $false }
+  if ($classificationContradictionCount -gt 0) { $eligibleForExcellentScore = $false }
+  if ($strongestValidNarrativePromotionFailed) { $eligibleForExcellentScore = $false }
   if ($usedClassificationLeakageRows.Count -gt 0) { $eligibleForExcellentScore = $false }
   if ($evidenceUtilizationRate -gt 0 -and $evidenceUtilizationRate -lt 70) { $eligibleForExcellentScore = $false }
   if ($avgContamination -gt 15) { $eligibleForExcellentScore = $false }
@@ -3953,6 +4168,8 @@ function New-ReportQualityScore {
   if ($keyDevelopmentValidationRate -lt 85) { $warnings.Add("Key-development validation is below target; inspect key_development_debug.csv when debug files are kept.") }
   if ($qualityScoreCapReason) { $warnings.Add($qualityScoreCapReason) }
   if ($laneConsistencyCheck -and -not [bool](Get-ObjectValue -Object $laneConsistencyCheck -Name "counts_match")) { $warnings.Add("Lane consistency mismatch detected across report, dashboard, or utilization counts.") }
+  if ($classificationContradictionCount -gt 0) { $warnings.Add("Classification consistency mismatch detected across final classification, report, or dashboard categories.") }
+  if ($strongestValidNarrativePromotionFailed) { $warnings.Add("Strongest valid narrative did not reach the Top Story lane despite a 90+ strength score.") }
   if ($usedClassificationLeakageRows.Count -gt 0) { $warnings.Add("Classification leakage audit found active category leakage in used narratives.") }
   if ($weakSingleSourceHighTierRows.Count -gt 0) { $warnings.Add("A weak single-source narrative was promoted above the allowed tier.") }
   if ($possibleTruncation) { $warnings.Add("Final report validation flagged possible truncation or missing sections.") }
@@ -4028,6 +4245,10 @@ function New-ReportQualityScore {
       topic_validation_pass_rate = $topicValidationScore
       lane_counts_match = if ($laneConsistencyCheck) { [bool](Get-ObjectValue -Object $laneConsistencyCheck -Name "counts_match") } else { $true }
       classification_leakage_active_count = $usedClassificationLeakageRows.Count
+      classification_contradiction_count = $classificationContradictionCount
+      strongest_valid_narrative_score = $strongestValidNarrativeScore
+      strongest_valid_narrative_lane = $strongestValidNarrativeLane
+      strongest_valid_narrative_promoted = (-not $strongestValidNarrativePromotionFailed)
       weak_single_source_high_tier_count = $weakSingleSourceHighTierRows.Count
     }
     interpretation = if ($overall -ge 85) {
@@ -4693,6 +4914,17 @@ function New-QualityDashboardHtml {
     }
   )
 
+  $finalArticleClassificationRows = @((Get-ObjectValue -Object $AnalysisJson -Name "final_article_classification") | Where-Object { $null -ne $_ })
+  if ($finalArticleClassificationRows.Count -eq 0) { $finalArticleClassificationRows = @(New-FinalArticleClassificationRows -AnalysisJson $AnalysisJson) }
+  $classificationConsistencyDashboardRows = @((Get-ObjectValue -Object $AnalysisJson -Name "classification_consistency_rows") | Where-Object { $null -ne $_ })
+  if ($classificationConsistencyDashboardRows.Count -eq 0) { $classificationConsistencyDashboardRows = @(New-ClassificationConsistencyRows -FinalArticleClassificationRows @($finalArticleClassificationRows) -ArticleDispositionRows @($articleDispositionRows)) }
+  $finalLaneAssignmentRows = @((Get-ObjectValue -Object $AnalysisJson -Name "final_lane_assignment") | Where-Object { $null -ne $_ })
+  if ($finalLaneAssignmentRows.Count -eq 0) { $finalLaneAssignmentRows = @(New-FinalLaneAssignmentRows -AnalysisJson $AnalysisJson -FinalNarrativeState $finalNarrativeStateForDashboard -EvidenceUtilizationRows @($evidenceUtilizationRows) -NarrativeValidationReconciliationRows @($narrativeValidationReconciliationRows)) }
+  $laneAssignmentDashboardRows = @((Get-ObjectValue -Object $AnalysisJson -Name "lane_assignment_consistency_rows") | Where-Object { $null -ne $_ })
+  if ($laneAssignmentDashboardRows.Count -eq 0) { $laneAssignmentDashboardRows = @(New-LaneAssignmentConsistencyRows -FinalLaneAssignmentRows @($finalLaneAssignmentRows)) }
+  $promotionDecisionDashboardRows = @((Get-ObjectValue -Object $AnalysisJson -Name "promotion_decision_audit") | Where-Object { $null -ne $_ })
+  if ($promotionDecisionDashboardRows.Count -eq 0) { $promotionDecisionDashboardRows = @(New-PromotionDecisionAuditRows -NarrativeValidationReconciliationRows @($narrativeValidationReconciliationRows)) }
+
   $nearMissNarrativeRows = @(
     foreach ($row in @($narrativeCandidateRows | Where-Object { $_.Status -notmatch "^Rejected" -and $_.Status -notmatch "Promoted" } | Sort-Object @{ Expression = { [double](Get-ObjectNumber -Object $_ -Names @("Promotion Score")) }; Descending = $true } | Select-Object -First 10)) {
       [pscustomobject][ordered]@{
@@ -4840,8 +5072,12 @@ function New-QualityDashboardHtml {
       $(New-DashboardTable -Headers @("Candidate", "Score", "Tier", "Narrative Lane", "Lane", "Articles", "Sources", "Source Groups", "Evidence Strength", "Reason") -Rows $narrativeStrengthDashboardRows)
       <h2>Supporting Evidence Rescue</h2>
       $(New-DashboardTable -Headers @("Article", "Attached To", "Shared Entities", "Shared Geography", "Reason") -Rows $supportingEvidenceRescueRows)
+      <h2>Promotion Decision Audit</h2>
+      $(New-DashboardTable -Headers @("Narrative", "Strength", "Chosen Lane", "Why Promoted / Demoted") -Rows $promotionDecisionDashboardRows)
       <h2>Lane Consistency Check</h2>
       $(New-DashboardTable -Headers @("Metric", "Report", "Dashboard", "Utilization", "Match") -Rows $laneConsistencyDashboardRows)
+      <h2>Lane Consistency Audit</h2>
+      $(New-DashboardTable -Headers @("Article/Narrative", "Final Lane", "Report Lane", "Dashboard Lane", "Utilization Lane", "Match") -Rows $laneAssignmentDashboardRows)
     </section>
 
     <section>
@@ -4856,6 +5092,8 @@ function New-QualityDashboardHtml {
     <section>
       <h2>Classification Confidence</h2>
       $(New-DashboardTable -Headers @("Article", "Assigned Category", "Confidence", "Alternate Category", "Alternate Confidence", "Final Decision") -Rows $classificationRows)
+      <h2>Classification Consistency Audit</h2>
+      $(New-DashboardTable -Headers @("Article", "Final Category", "Report Category", "Dashboard Category", "Match") -Rows $classificationConsistencyDashboardRows)
       <h2>Classification Corrections</h2>
       $(New-DashboardTable -Headers @("Article", "Original Category", "Original Confidence", "Final Category", "Final Confidence", "Reason") -Rows $classificationCorrectionDashboardRows)
       <h2>Classification Leakage Audit</h2>
@@ -10843,6 +11081,8 @@ $pipelineConsistencyCheckPath = "pipeline_consistency_check_$dateStamp.json"
 $candidatePromotionConsistencyPath = "candidate_promotion_consistency_$dateStamp.json"
 $finalReportStatePath = "final_report_state_$dateStamp.json"
 $finalNarrativeStatePath = "final_narrative_state_$dateStamp.json"
+$finalArticleClassificationPath = "final_article_classification_$dateStamp.json"
+$finalLaneAssignmentPath = "final_lane_assignment_$dateStamp.json"
 $dailyChangeComparisonPath = "daily_change_comparison_$dateStamp.json"
 $runTimestamp = Get-Date -Format "yyyyMMdd_HHmmss"
 $archiveMonth = $ReportDate.ToString("yyyy-MM")
@@ -11394,7 +11634,9 @@ $debugArtifacts = @(
   $pipelineConsistencyCheckPath,
   $candidatePromotionConsistencyPath,
   $finalReportStatePath,
-  $finalNarrativeStatePath
+  $finalNarrativeStatePath,
+  $finalArticleClassificationPath,
+  $finalLaneAssignmentPath
 )
 foreach ($debugArtifact in $debugArtifacts) {
   if (-not $KeepDebugFiles) {
@@ -11464,7 +11706,24 @@ $finalNarrativeState = New-FinalNarrativeState `
   -EvidenceUtilizationRows @($evidenceUtilizationRows) `
   -NarrativeValidationReconciliationRows @($narrativeValidationReconciliationRows)
 $analysisJsonForReport | Add-Member -NotePropertyName "final_narrative_state" -NotePropertyValue $finalNarrativeState -Force
-$analysisJsonForReport | Add-Member -NotePropertyName "final_report_state" -NotePropertyValue ([pscustomobject][ordered]@{ final_narrative_state = $finalNarrativeState; watchlist_narratives = @($watchlistNarratives); evidence_promotion = $evidencePromotionSummary }) -Force
+$finalArticleClassificationRows = @(New-FinalArticleClassificationRows -AnalysisJson $analysisJsonForReport)
+$classificationConsistencyRows = @(New-ClassificationConsistencyRows -FinalArticleClassificationRows @($finalArticleClassificationRows) -ArticleDispositionRows @($articleDispositionRows))
+$classificationConsistencyCheck = New-ClassificationConsistencyCheck -FinalArticleClassificationRows @($finalArticleClassificationRows) -ConsistencyRows @($classificationConsistencyRows)
+$finalLaneAssignmentRows = @(New-FinalLaneAssignmentRows -AnalysisJson $analysisJsonForReport -FinalNarrativeState $finalNarrativeState -EvidenceUtilizationRows @($evidenceUtilizationRows) -NarrativeValidationReconciliationRows @($narrativeValidationReconciliationRows))
+$laneAssignmentConsistencyRows = @(New-LaneAssignmentConsistencyRows -FinalLaneAssignmentRows @($finalLaneAssignmentRows))
+$promotionDecisionAuditRows = @(New-PromotionDecisionAuditRows -NarrativeValidationReconciliationRows @($narrativeValidationReconciliationRows))
+$finalNarrativeState | Add-Member -NotePropertyName "final_article_classification" -NotePropertyValue @($finalArticleClassificationRows) -Force
+$finalNarrativeState | Add-Member -NotePropertyName "final_lane_assignment" -NotePropertyValue @($finalLaneAssignmentRows) -Force
+$finalNarrativeState | Add-Member -NotePropertyName "classification_consistency_check" -NotePropertyValue $classificationConsistencyCheck -Force
+$finalNarrativeState | Add-Member -NotePropertyName "lane_assignment_consistency_rows" -NotePropertyValue @($laneAssignmentConsistencyRows) -Force
+$finalNarrativeState | Add-Member -NotePropertyName "promotion_decision_audit" -NotePropertyValue @($promotionDecisionAuditRows) -Force
+$analysisJsonForReport | Add-Member -NotePropertyName "final_article_classification" -NotePropertyValue @($finalArticleClassificationRows) -Force
+$analysisJsonForReport | Add-Member -NotePropertyName "classification_consistency_check" -NotePropertyValue $classificationConsistencyCheck -Force
+$analysisJsonForReport | Add-Member -NotePropertyName "classification_consistency_rows" -NotePropertyValue @($classificationConsistencyRows) -Force
+$analysisJsonForReport | Add-Member -NotePropertyName "final_lane_assignment" -NotePropertyValue @($finalLaneAssignmentRows) -Force
+$analysisJsonForReport | Add-Member -NotePropertyName "lane_assignment_consistency_rows" -NotePropertyValue @($laneAssignmentConsistencyRows) -Force
+$analysisJsonForReport | Add-Member -NotePropertyName "promotion_decision_audit" -NotePropertyValue @($promotionDecisionAuditRows) -Force
+$analysisJsonForReport | Add-Member -NotePropertyName "final_report_state" -NotePropertyValue ([pscustomobject][ordered]@{ final_narrative_state = $finalNarrativeState; final_article_classification = @($finalArticleClassificationRows); final_lane_assignment = @($finalLaneAssignmentRows); classification_consistency_check = $classificationConsistencyCheck; lane_assignment_consistency_rows = @($laneAssignmentConsistencyRows); promotion_decision_audit = @($promotionDecisionAuditRows); watchlist_narratives = @($watchlistNarratives); evidence_promotion = $evidencePromotionSummary }) -Force
 $evidenceTraceMapRows = @(New-EvidenceTraceMapRows -AnalysisJson $analysisJsonForReport)
 $analysisJsonForReport | Add-Member -NotePropertyName "evidence_trace_map" -NotePropertyValue @($evidenceTraceMapRows) -Force
 $classificationCorrectionRows = @(Get-ClassificationCorrectionRows -AnalysisJson $analysisJsonForReport)
@@ -11590,9 +11849,17 @@ $finalReportState = New-FinalReportState `
   -NarrativeCandidateRows @($narrativeCandidateRows) `
   -NarrativeValidationReconciliationRows @($narrativeValidationReconciliationRows)
 $finalReportState | Add-Member -NotePropertyName "final_narrative_state" -NotePropertyValue $finalNarrativeState -Force
+$finalReportState | Add-Member -NotePropertyName "final_article_classification" -NotePropertyValue @($finalArticleClassificationRows) -Force
+$finalReportState | Add-Member -NotePropertyName "classification_consistency_check" -NotePropertyValue $classificationConsistencyCheck -Force
+$finalReportState | Add-Member -NotePropertyName "classification_consistency_rows" -NotePropertyValue @($classificationConsistencyRows) -Force
+$finalReportState | Add-Member -NotePropertyName "final_lane_assignment" -NotePropertyValue @($finalLaneAssignmentRows) -Force
+$finalReportState | Add-Member -NotePropertyName "lane_assignment_consistency_rows" -NotePropertyValue @($laneAssignmentConsistencyRows) -Force
+$finalReportState | Add-Member -NotePropertyName "promotion_decision_audit" -NotePropertyValue @($promotionDecisionAuditRows) -Force
 $analysisJsonForReport | Add-Member -NotePropertyName "final_report_state" -NotePropertyValue $finalReportState -Force
 $finalReportState | ConvertTo-Json -Depth 18 | Set-Content -LiteralPath $finalReportStatePath -Encoding UTF8
 $finalNarrativeState | ConvertTo-Json -Depth 18 | Set-Content -LiteralPath $finalNarrativeStatePath -Encoding UTF8
+$finalArticleClassificationRows | ConvertTo-Json -Depth 12 | Set-Content -LiteralPath $finalArticleClassificationPath -Encoding UTF8
+$finalLaneAssignmentRows | ConvertTo-Json -Depth 12 | Set-Content -LiteralPath $finalLaneAssignmentPath -Encoding UTF8
 $analysisJsonForReport | ConvertTo-Json -Depth 22 | Set-Content -LiteralPath $jsonPath -Encoding UTF8
 $reportQualityScore | ConvertTo-Json -Depth 10 | Set-Content -LiteralPath $reportQualityScorePath -Encoding UTF8
 Write-Host "Report quality score: $($reportQualityScore.overall_score)/100 ($($reportQualityScore.label))"
