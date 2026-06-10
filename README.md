@@ -138,8 +138,8 @@ The assembly engine:
 
 - groups records by shared countries, organizations, entities, frames, and event terms
 - promotes strong groups into top-story candidates
-- routes moderate groups into secondary or other notable developments
-- keeps weak but meaningful single-source signals visible as monitored developments
+- routes moderate groups into Supporting Narrative lanes
+- keeps weak but meaningful single-source signals visible as Emerging Signal, Watchlist, or Orphan Monitoring lanes
 - rejects records only after they fail narrative-fit validation
 
 When `-KeepDebugFiles` is enabled, inspect:
@@ -149,8 +149,13 @@ When `-KeepDebugFiles` is enabled, inspect:
 - `rescued_articles_debug_YYYY-MM-DD.csv`
 - `rejected_after_assembly_debug_YYYY-MM-DD.csv`
 - `narrative_validation_reconciliation_debug_YYYY-MM-DD.csv`
+- `classification_leakage_debug_YYYY-MM-DD.csv`
+- `contamination_control_debug_YYYY-MM-DD.csv`
+- `final_narrative_state_YYYY-MM-DD.json`
 
-The reconciliation file shows each assembled candidate's final lane: `Validated Top Story`, `Other Notable Development`, `Emerging Signal`, `Near-Miss Narrative`, or `Rejected After Validation`. Strong assembled candidates must either appear in the report or show a concrete validation blocker.
+The reconciliation file and `final_narrative_state_YYYY-MM-DD.json` show each assembled candidate's authoritative `narrative_lane`: `Top Story`, `Supporting Narrative`, `Emerging Signal`, `Watchlist`, `Supporting Evidence`, `Orphan Monitoring`, or `Rejected`. Strong assembled candidates must either appear in the report or show a concrete validation blocker. Supporting evidence can now be attached to a stronger narrative without being promoted as its own top story.
+
+The quality dashboard includes `Narrative Strength & Ranking`, `Lane Consistency Check`, `Classification Leakage Audit`, and `Supporting Evidence Rescue` tables. These are meant to make lane contradictions, category leakage, and rescued supporting articles visible before the final PDF is trusted.
 
 ## Narrative Identity Engine
 

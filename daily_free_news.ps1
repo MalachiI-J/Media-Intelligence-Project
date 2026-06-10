@@ -1757,8 +1757,25 @@ function Normalize-NarrativeLane {
     "^(?i)(emerging signal|emerging narrative|single-source monitored signal)$" { return "Emerging Signal" }
     "^(?i)(near-miss narrative|near-miss|watchlist)$" { return "Near-Miss" }
     "^(?i)(orphan monitoring|orphan)$" { return "Orphan Monitoring" }
+    "^(?i)(supporting evidence)$" { return "Supporting Evidence" }
     "^(?i)(rejected after validation|rejected|rejected story)$" { return "Rejected" }
     default { return $text }
+  }
+}
+
+function ConvertTo-CanonicalNarrativeLane {
+  param([AllowNull()][string] $Lane)
+
+  $legacyLane = Normalize-NarrativeLane $Lane
+  switch ($legacyLane) {
+    "Top Story" { return "Top Story" }
+    "Other Notable Development" { return "Supporting Narrative" }
+    "Emerging Signal" { return "Emerging Signal" }
+    "Near-Miss" { return "Watchlist" }
+    "Supporting Evidence" { return "Supporting Evidence" }
+    "Orphan Monitoring" { return "Orphan Monitoring" }
+    "Rejected" { return "Rejected" }
+    default { return $legacyLane }
   }
 }
 
@@ -1772,6 +1789,61 @@ function Get-NarrativeTierFromStrengthScore {
   return "Orphan / Reject"
 }
 
+function Get-NarrativeLaneFromTier {
+  param([AllowNull()][string] $Tier)
+
+  if ([string]::IsNullOrWhiteSpace($Tier)) { return "" }
+  switch -Regex (([string]$Tier).Trim()) {
+    "^(?i)(top story|major narrative|tier 1.*)$" { return "Top Story" }
+    "^(?i)(supporting narrative|strong supporting narrative|tier 2.*)$" { return "Supporting Narrative" }
+    "^(?i)(emerging signal|emerging narrative|tier 3.*)$" { return "Emerging Signal" }
+    "^(?i)(watchlist|near-miss|tier 4.*)$" { return "Watchlist" }
+    "^(?i)(orphan monitoring|orphan / reject|rejected|tier 5.*)$" { return "Orphan Monitoring" }
+    default { return ConvertTo-CanonicalNarrativeLane $Tier }
+  }
+}
+
+function Get-ArticleLaneFromFinalLane {
+  param(
+    [AllowNull()][string] $Lane,
+    [AllowNull()][string] $Decision = ""
+  )
+
+  $legacyLane = Normalize-NarrativeLane $Lane
+  if ($legacyLane -eq "Top Story" -and [string]$Decision -match "(?i)^Used in Validated Story$") { return "Core Evidence" }
+  switch ($legacyLane) {
+    "Top Story" { return "Core Evidence" }
+    "Other Notable Development" { return "Supporting Narrative Evidence" }
+    "Emerging Signal" { return "Emerging Signal" }
+    "Near-Miss" { return "Watchlist" }
+    "Orphan Monitoring" { return "Orphan Monitoring" }
+    "Rejected" { return "Rejected" }
+    default { return ConvertTo-CanonicalNarrativeLane $legacyLane }
+  }
+}
+
+function Set-CanonicalNarrativeLaneOnRows {
+  param(
+    [object[]] $Rows = @(),
+    [AllowNull()][string] $DefaultLane = ""
+  )
+
+  $updated = New-Object System.Collections.Generic.List[object]
+  foreach ($row in @($Rows)) {
+    if ($null -eq $row) { continue }
+    $lane = [string](Get-ObjectValue -Object $row -Name "narrative_lane")
+    if ([string]::IsNullOrWhiteSpace($lane)) { $lane = [string](Get-ObjectValue -Object $row -Name "final_validation_lane") }
+    if ([string]::IsNullOrWhiteSpace($lane)) { $lane = [string](Get-ObjectValue -Object $row -Name "validation_result") }
+    if ([string]::IsNullOrWhiteSpace($lane)) { $lane = $DefaultLane }
+    $canonicalLane = ConvertTo-CanonicalNarrativeLane $lane
+    if (-not [string]::IsNullOrWhiteSpace($canonicalLane)) {
+      try { $row | Add-Member -NotePropertyName "narrative_lane" -NotePropertyValue $canonicalLane -Force } catch {}
+    }
+    $updated.Add($row)
+  }
+  return @($updated.ToArray())
+}
+
 function Get-NarrativeStrengthProfile {
   param(
     [int] $ArticleCount = 0,
@@ -1782,7 +1854,8 @@ function Get-NarrativeStrengthProfile {
     [double] $ContaminationRate = 0.0,
     [bool] $HasClassificationLeakage = $false,
     [bool] $TitleValidationPassed = $true,
-    [bool] $HistoricalContinuity = $false
+    [bool] $HistoricalContinuity = $false,
+    [int] $MetadataOnlyCount = 0
   )
 
   $score = 0.0
@@ -1796,19 +1869,23 @@ function Get-NarrativeStrengthProfile {
 
   if ($SourceCount -le 1) { $score -= 25.0 }
   if ($EvidenceStrength -match "(?i)^Weak$") { $score -= 20.0 }
+  if ($MetadataOnlyCount -gt 0 -and $ArticleCount -gt 0) { $score -= [Math]::Min(15.0, ([double]$MetadataOnlyCount / [double]$ArticleCount) * 15.0) }
   if ($HasClassificationLeakage) { $score -= 20.0 }
   if ($ContaminationRate -gt 25) { $score -= 15.0 }
   if (-not $TitleValidationPassed) { $score -= 10.0 }
 
   $score = [Math]::Round([Math]::Max(0.0, [Math]::Min(100.0, $score)), 1)
   $tier = Get-NarrativeTierFromStrengthScore -Score $score
-  $reason = "articles=$ArticleCount; sources=$SourceCount; source_groups=$SourceGroupCount; evidence=$EvidenceStrength; contamination=$([Math]::Round($ContaminationRate, 1))%; shared_signal=$HasSharedSignal"
+  $narrativeLane = Get-NarrativeLaneFromTier -Tier $tier
+  $reason = "articles=$ArticleCount; sources=$SourceCount; source_groups=$SourceGroupCount; evidence=$EvidenceStrength; contamination=$([Math]::Round($ContaminationRate, 1))%; shared_signal=$HasSharedSignal; metadata_only=$MetadataOnlyCount"
+  if ($MetadataOnlyCount -gt 0) { $reason += "; metadata-only evidence penalty" }
   if ($HasClassificationLeakage) { $reason += "; classification leakage penalty" }
   if (-not $TitleValidationPassed) { $reason += "; title validation warning" }
 
   return [pscustomobject][ordered]@{
     narrative_strength_score = $score
     narrative_tier = $tier
+    narrative_lane = $narrativeLane
     narrative_strength_reason = $reason
   }
 }
@@ -1822,6 +1899,8 @@ function Get-ClassificationRequiredTerms {
     "energy / oil markets" { return @("oil", "gas", "crude", "opec", "refinery", "tanker", "hormuz", "energy prices", "fuel", "drilling", "wells", "supply shock") }
     "technology / ai regulation" { return @("ai", "openai", "artificial intelligence", "model", "ipo", "chip", "semiconductor", "algorithm", "cybersecurity", "data center", "tech regulation") }
     "military escalation" { return @("war", "strike", "missile", "drone", "attack", "troops", "killed", "battlefield", "ceasefire violation", "hezbollah", "iran", "israel", "ukraine", "russia") }
+    "legal / judicial conflict" { return @("court", "judge", "lawsuit", "doj", "supreme court", "indictment", "ruling", "investigation", "legal challenge", "prosecutor", "appeal", "trial", "charges", "attorney general") }
+    "judicial/political conflict" { return @("court", "judge", "lawsuit", "doj", "supreme court", "indictment", "ruling", "investigation", "legal challenge", "prosecutor", "election", "congress", "parliament", "government") }
     default { return @() }
   }
 }
@@ -2410,6 +2489,7 @@ function Get-ClassificationLeakageRows {
     $alternate = [string](Get-ObjectValue -Object $classification -Name "alternate_category_1")
     $rows.Add([pscustomobject][ordered]@{
         article_title = Get-ObjectValue -Object $classification -Name "article_title"
+        original_category = $assigned
         assigned_category = $assigned
         required_terms_found = Get-ObjectValue -Object $classification -Name "required_terms_found"
         required_terms_missing = Get-ObjectValue -Object $classification -Name "required_terms_missing"
@@ -3641,6 +3721,8 @@ function New-ReportQualityScore {
   $validatedStoryRows = @($evidenceUtilizationRows | Where-Object { $_.final_lane -eq "Top Story" })
   $otherNotableRows = @($evidenceUtilizationRows | Where-Object { $_.final_lane -eq "Other Notable Development" })
   $nearMissRows = @($evidenceUtilizationRows | Where-Object { $_.final_lane -eq "Near-Miss" })
+  $coreEvidenceRows = @($evidenceUtilizationRows | Where-Object { [string](Get-ObjectValue -Object $_ -Name "article_lane") -eq "Core Evidence" })
+  $supportingEvidenceRows = @($evidenceUtilizationRows | Where-Object { [string](Get-ObjectValue -Object $_ -Name "article_lane") -eq "Supporting Evidence" })
   $usedEvidenceCount = [int](Get-ObjectNumber -Object $evidenceUtilizationSummary -Names @("used_evidence_count"))
   $evidenceUtilizationRate = [double](Get-ObjectNumber -Object $evidenceUtilizationSummary -Names @("utilization_rate"))
   $evidenceUtilizationScore = if ($evidenceUtilizationRate -ge 80) { 100.0 } elseif ($evidenceUtilizationRate -ge 60) { 80.0 } elseif ($evidenceUtilizationRate -ge 40) { 50.0 } else { 20.0 }
@@ -3739,7 +3821,7 @@ function New-ReportQualityScore {
     [pscustomobject][ordered]@{ Component = "Historical Baseline Strength"; Score = [Math]::Round($historicalBaselineScore, 1); Status = Get-ScoreStatus $historicalBaselineScore; Detail = "$($historicalRows.Count) source baseline rows available." },
     [pscustomobject][ordered]@{ Component = "Article Disposition Clarity"; Score = [Math]::Round($articleDispositionClarityScore, 1); Status = Get-ScoreStatus $articleDispositionClarityScore; Detail = "$($dispositionRowsWithDecision.Count) of $($articleDispositionRows.Count) article(s) have final decisions and reasons." },
     [pscustomobject][ordered]@{ Component = "Narrative Promotion"; Score = [Math]::Round($narrativePromotionScore, 1); Status = Get-ScoreStatus $narrativePromotionScore; Detail = "$narrativePromotionScoreReason $($narrativeCandidateRows.Count) candidate narrative lane(s); $($promotedCandidates.Count) promoted; $($goodOrphanRows.Count) strong orphan(s) still monitoring." },
-    [pscustomobject][ordered]@{ Component = "Evidence Utilization"; Score = [Math]::Round($evidenceUtilizationScore, 1); Status = Get-ScoreStatus $evidenceUtilizationScore; Detail = "$evidenceUtilizationRate% of retained records were used in validated stories, other notable developments, emerging signals, or near-miss narratives." },
+    [pscustomobject][ordered]@{ Component = "Evidence Utilization"; Score = [Math]::Round($evidenceUtilizationScore, 1); Status = Get-ScoreStatus $evidenceUtilizationScore; Detail = "$evidenceUtilizationRate% of retained records were used as core evidence, supporting evidence, other notable developments, emerging signals, or near-miss narratives." },
     [pscustomobject][ordered]@{ Component = "Evidence Promotion Transparency"; Score = [Math]::Round($evidencePromotionTransparencyScore, 1); Status = Get-ScoreStatus $evidencePromotionTransparencyScore; Detail = "$watchlistCandidateCount watchlist candidate(s); $promotionBlockerCount blocker reason(s) recorded." }
   )
 
@@ -3783,6 +3865,10 @@ function New-ReportQualityScore {
     $scoreCap = [Math]::Min($scoreCap, 75.0)
     $capReasons.Add("classification_confidence_average < 65")
   }
+  if ($evidenceUtilizationRate -gt 0 -and $evidenceUtilizationRate -lt 60) {
+    $scoreCap = [Math]::Min($scoreCap, 80.0)
+    $capReasons.Add("evidence_utilization_rate < 60")
+  }
   if ($evidenceUtilizationRate -gt 0 -and $evidenceUtilizationRate -lt 50) {
     $scoreCap = [Math]::Min($scoreCap, 70.0)
     $capReasons.Add("evidence_utilization_rate < 50")
@@ -3791,9 +3877,17 @@ function New-ReportQualityScore {
     $scoreCap = [Math]::Min($scoreCap, 65.0)
     $capReasons.Add("evidence_utilization_rate < 40")
   }
+  if ($avgContamination -gt 20) {
+    $scoreCap = [Math]::Min($scoreCap, 82.0)
+    $capReasons.Add("cluster_contamination_rate > 20")
+  }
   if ($avgContamination -gt 50) {
     $scoreCap = [Math]::Min($scoreCap, 65.0)
     $capReasons.Add("cluster_contamination_rate > 50")
+  }
+  if ($keyDevelopmentValidationRate -gt 0 -and $keyDevelopmentValidationRate -lt 85) {
+    $scoreCap = [Math]::Min($scoreCap, 85.0)
+    $capReasons.Add("key_development_validation_rate < 85")
   }
   if ($keyDevelopmentValidationRate -lt 50) {
     $scoreCap = [Math]::Min($scoreCap, 65.0)
@@ -3814,6 +3908,16 @@ function New-ReportQualityScore {
   if ($weakSingleSourceHighTierRows.Count -gt 0) {
     $scoreCap = [Math]::Min($scoreCap, 72.0)
     $capReasons.Add("weak single-source narrative promoted above Tier 3")
+  }
+  $eligibleForExcellentScore = $true
+  if ($laneConsistencyCheck -and -not [bool](Get-ObjectValue -Object $laneConsistencyCheck -Name "counts_match")) { $eligibleForExcellentScore = $false }
+  if ($usedClassificationLeakageRows.Count -gt 0) { $eligibleForExcellentScore = $false }
+  if ($evidenceUtilizationRate -gt 0 -and $evidenceUtilizationRate -lt 70) { $eligibleForExcellentScore = $false }
+  if ($avgContamination -gt 15) { $eligibleForExcellentScore = $false }
+  if ($keyDevelopmentValidationRate -gt 0 -and $keyDevelopmentValidationRate -lt 85) { $eligibleForExcellentScore = $false }
+  if (-not $eligibleForExcellentScore) {
+    $scoreCap = [Math]::Min($scoreCap, 85.0)
+    $capReasons.Add("excellent score gate not satisfied")
   }
   if ($overall -gt $scoreCap) {
     $overall = [Math]::Round($scoreCap, 1)
@@ -3873,6 +3977,8 @@ function New-ReportQualityScore {
       evidence_utilization_rate = $evidenceUtilizationRate
       evidence_utilization_score = $evidenceUtilizationScore
       evidence_utilization_formula = Get-ObjectValue -Object $evidenceUtilizationSummary -Name "formula"
+      core_evidence_count = $coreEvidenceRows.Count
+      supporting_evidence_count = $supportingEvidenceRows.Count
       used_in_validated_stories = $validatedStoryRows.Count
       used_as_emerging_signals = $emergingRows.Count
       used_in_other_notable_developments = $otherNotableRows.Count
@@ -3889,11 +3995,14 @@ function New-ReportQualityScore {
       secondary_narratives_promoted = @($narrativeCandidateRows | Where-Object { [string](Get-ObjectValue -Object $_ -Name "Status") -match "Promoted to Other Notable Development|Promoted to Emerging Signal" }).Count
       orphans_rescued = @($evidenceUtilizationRows | Where-Object {
           [string](Get-ObjectValue -Object $_ -Name "final_decision") -eq "Orphan Candidate" -and
-          [string](Get-ObjectValue -Object $_ -Name "final_lane") -in @("Other Notable Development", "Emerging Signal", "Near-Miss")
+          (
+            [string](Get-ObjectValue -Object $_ -Name "final_lane") -in @("Other Notable Development", "Emerging Signal", "Near-Miss", "Supporting Evidence") -or
+            [string](Get-ObjectValue -Object $_ -Name "article_lane") -eq "Supporting Evidence"
+          )
         }).Count
       orphans_still_monitoring = $orphanMonitoringRows.Count
       secondary_narrative_source_count = @($evidenceUtilizationRows | Where-Object {
-          [string](Get-ObjectValue -Object $_ -Name "final_lane") -in @("Other Notable Development", "Emerging Signal", "Near-Miss")
+          [string](Get-ObjectValue -Object $_ -Name "final_lane") -in @("Other Notable Development", "Emerging Signal", "Near-Miss", "Supporting Evidence")
         } | ForEach-Object { Get-ObjectValue -Object $_ -Name "source" } | Where-Object { $_ } | Select-Object -Unique).Count
       narrative_promotion_score_reason = $narrativePromotionScoreReason
       total_validated_top_records = $totalValidatedTopRecords
@@ -3965,19 +4074,21 @@ function New-QualityDashboardHtml {
     $narrativeCandidateRows = @(Get-NarrativeCandidateRows -DispositionRows $articleDispositionRows -AnalysisJson $AnalysisJson)
   }
   $finalReportStateForDashboard = Get-ObjectValue -Object $AnalysisJson -Name "final_report_state"
-  $evidenceUtilizationRows = @((Get-ObjectValue -Object $finalReportStateForDashboard -Name "evidence_utilization_rows") | Where-Object { $null -ne $_ })
+  $finalNarrativeStateForDashboard = Get-ObjectValue -Object $AnalysisJson -Name "final_narrative_state"
+  $evidenceUtilizationRows = @((Get-ObjectValue -Object $finalNarrativeStateForDashboard -Name "evidence_utilization_rows") | Where-Object { $null -ne $_ })
   if ($evidenceUtilizationRows.Count -eq 0) {
     $evidenceUtilizationRows = @((Get-ObjectValue -Object $AnalysisJson -Name "evidence_utilization_rows") | Where-Object { $null -ne $_ })
   }
   if ($evidenceUtilizationRows.Count -eq 0) {
     $evidenceUtilizationRows = @(Get-EvidenceUtilizationRows -AnalysisJson $AnalysisJson -ArticleDispositionRows $articleDispositionRows -NarrativeCandidateRows $narrativeCandidateRows)
   }
-  $evidenceUtilizationSummary = Get-ObjectValue -Object $finalReportStateForDashboard -Name "evidence_utilization"
+  $evidenceUtilizationSummary = Get-ObjectValue -Object $finalNarrativeStateForDashboard -Name "evidence_utilization"
   if ($null -eq $evidenceUtilizationSummary) {
     $evidenceUtilizationSummary = Get-ObjectValue -Object $AnalysisJson -Name "evidence_utilization"
   }
   if ($null -eq $evidenceUtilizationSummary) {
     $evidenceUtilizationSummary = Get-EvidenceUtilizationSummary -Rows $evidenceUtilizationRows
+  }
   $laneConsistencyCheck = Get-ObjectValue -Object $AnalysisJson -Name "lane_consistency_check"
   if ($null -eq $laneConsistencyCheck) {
     $pipelineCheckForLanes = Get-ObjectValue -Object $AnalysisJson -Name "pipeline_consistency_check"
@@ -3985,7 +4096,6 @@ function New-QualityDashboardHtml {
   }
   if ($null -eq $laneConsistencyCheck) {
     $laneConsistencyCheck = New-LaneConsistencyCheck -AnalysisJson $AnalysisJson -EvidenceUtilizationRows $evidenceUtilizationRows
-  }
   }
   $watchlistNarratives = @((Get-ObjectValue -Object $finalReportStateForDashboard -Name "watchlist_narratives") | Where-Object { $null -ne $_ })
   if ($watchlistNarratives.Count -eq 0) {
@@ -4103,10 +4213,13 @@ function New-QualityDashboardHtml {
   $secondaryNarrativesPromoted = @($narrativeCandidateRows | Where-Object { [string](Get-ObjectValue -Object $_ -Name "Status") -match "Promoted to Other Notable Development|Promoted to Emerging Signal" }).Count
   $orphansRescued = @($evidenceUtilizationRows | Where-Object {
       [string](Get-ObjectValue -Object $_ -Name "final_decision") -eq "Orphan Candidate" -and
-      [string](Get-ObjectValue -Object $_ -Name "final_lane") -in @("Other Notable Development", "Emerging Signal", "Near-Miss")
+      (
+        [string](Get-ObjectValue -Object $_ -Name "final_lane") -in @("Other Notable Development", "Emerging Signal", "Near-Miss", "Supporting Evidence") -or
+        [string](Get-ObjectValue -Object $_ -Name "article_lane") -eq "Supporting Evidence"
+      )
     }).Count
   $secondaryNarrativeSourceCount = @($evidenceUtilizationRows | Where-Object {
-      [string](Get-ObjectValue -Object $_ -Name "final_lane") -in @("Other Notable Development", "Emerging Signal", "Near-Miss")
+      [string](Get-ObjectValue -Object $_ -Name "final_lane") -in @("Other Notable Development", "Emerging Signal", "Near-Miss", "Supporting Evidence")
     } | ForEach-Object { Get-ObjectValue -Object $_ -Name "source" } | Where-Object { $_ } | Select-Object -Unique).Count
 
   $summaryCards = @(
@@ -4125,6 +4238,10 @@ function New-QualityDashboardHtml {
     [pscustomobject]@{ Label = "Needs Override"; Value = Get-ObjectValue -Object $evidencePromotionSummary -Name "items_requiring_category_override"; Note = "High-impact events requiring category override validation" },
     [pscustomobject]@{ Label = "Classification Avg"; Value = "$(Format-DashboardNumber $classificationConfidenceAverage)"; Note = "Average final classification confidence" },
     [pscustomobject]@{ Label = "Score Cap"; Value = if ($qualityScoreCapReason) { "Applied" } else { "None" }; Note = if ($qualityScoreCapReason) { $qualityScoreCapReason } else { "No evidence-thin score cap applied" } },
+    [pscustomobject]@{ Label = "Core Evidence"; Value = Get-ObjectNumber -Object $evidenceUtilizationSummary -Names @("core_evidence"); Note = "Article evidence directly supporting Top Story lanes" },
+    [pscustomobject]@{ Label = "Supporting Evidence"; Value = Get-ObjectNumber -Object $evidenceUtilizationSummary -Names @("supporting_evidence"); Note = "Rescued articles attached to stronger narratives" },
+    [pscustomobject]@{ Label = "Watchlist"; Value = Get-ObjectNumber -Object $evidenceUtilizationSummary -Names @("used_in_near_miss_narratives"); Note = "Near-miss evidence retained for monitoring" },
+    [pscustomobject]@{ Label = "Rejected Evidence"; Value = Get-ObjectNumber -Object $evidenceUtilizationSummary -Names @("rejected_after_validation"); Note = "Retained records that failed final lane checks" },
     [pscustomobject]@{ Label = "Used Top"; Value = Get-ObjectNumber -Object $evidenceUtilizationSummary -Names @("used_in_validated_stories"); Note = "Top Story lane" },
     [pscustomobject]@{ Label = "Used Other"; Value = Get-ObjectNumber -Object $evidenceUtilizationSummary -Names @("used_in_other_notable"); Note = "Other Notable Development lane" },
     [pscustomobject]@{ Label = "Used Emerging"; Value = Get-ObjectNumber -Object $evidenceUtilizationSummary -Names @("used_in_emerging_signals"); Note = "Emerging Signal lane" },
@@ -4209,9 +4326,23 @@ function New-QualityDashboardHtml {
         Article = Get-ObjectValue -Object $row -Name "article_title"
         Source = Get-ObjectValue -Object $row -Name "source"
         "Final Lane" = Get-ObjectValue -Object $row -Name "final_lane"
+        "Narrative Lane" = Get-ObjectValue -Object $row -Name "narrative_lane"
+        "Article Lane" = Get-ObjectValue -Object $row -Name "article_lane"
         Reason = Get-ObjectValue -Object $row -Name "evidence_lane_reason"
         "Candidate Narrative" = Get-ObjectValue -Object $row -Name "candidate_narrative"
         "Used In Report" = Get-ObjectValue -Object $row -Name "used_in_report"
+      }
+    }
+  )
+
+  $supportingEvidenceRescueRows = @(
+    foreach ($row in @($evidenceUtilizationRows | Where-Object { [string](Get-ObjectValue -Object $_ -Name "article_lane") -eq "Supporting Evidence" } | Sort-Object @{ Expression = { [double](Get-ObjectNumber -Object $_ -Names @("relevance_score")) }; Descending = $true }, article_title | Select-Object -First 30)) {
+      [pscustomobject][ordered]@{
+        Article = Get-ObjectValue -Object $row -Name "article_title"
+        "Attached To" = if (Get-ObjectValue -Object $row -Name "attached_to_narrative") { Get-ObjectValue -Object $row -Name "attached_to_narrative" } else { Get-ObjectValue -Object $row -Name "candidate_narrative" }
+        "Shared Entities" = Get-ObjectValue -Object $row -Name "shared_entities"
+        "Shared Geography" = if (Get-ObjectValue -Object $row -Name "rescue_shared_geography") { Get-ObjectValue -Object $row -Name "rescue_shared_geography" } else { Get-ObjectValue -Object $row -Name "shared_countries" }
+        Reason = Get-ObjectValue -Object $row -Name "evidence_lane_reason"
       }
     }
   )
@@ -4387,10 +4518,12 @@ function New-QualityDashboardHtml {
         Candidate = Get-ObjectValue -Object $row -Name "candidate_title"
         Score = Format-DashboardNumber (Get-ObjectValue -Object $row -Name "narrative_strength_score")
         Tier = Get-ObjectValue -Object $row -Name "narrative_tier"
+        "Narrative Lane" = Get-ObjectValue -Object $row -Name "narrative_lane"
         Lane = Get-ObjectValue -Object $row -Name "final_validation_lane"
         Articles = Get-ObjectValue -Object $row -Name "article_count"
         Sources = Get-ObjectValue -Object $row -Name "source_count"
         "Source Groups" = Get-ObjectValue -Object $row -Name "source_group_count"
+        "Evidence Strength" = Get-ObjectValue -Object $row -Name "evidence_strength_after_pruning"
         Reason = Get-ObjectValue -Object $row -Name "narrative_strength_reason"
       }
     }
@@ -4657,7 +4790,7 @@ function New-QualityDashboardHtml {
 
     <section>
       <h2>Evidence Utilization Engine</h2>
-      $(New-DashboardTable -Headers @("Article", "Source", "Final Lane", "Reason", "Candidate Narrative", "Used In Report") -Rows $evidenceUtilizationDashboardRows)
+      $(New-DashboardTable -Headers @("Article", "Source", "Final Lane", "Narrative Lane", "Article Lane", "Reason", "Candidate Narrative", "Used In Report") -Rows $evidenceUtilizationDashboardRows)
     </section>
 
     <section>
@@ -4690,8 +4823,10 @@ function New-QualityDashboardHtml {
     <section>
       <h2>Narrative Validation Reconciliation</h2>
       $(New-DashboardTable -Headers @("Candidate", "Assembly Strength", "Proposed Promotion", "Final Lane", "Blocker / Reason", "Visible In Report") -Rows $validationReconciliationDashboardRows)
-      <h2>Narrative Strength & Hierarchy</h2>
-      $(New-DashboardTable -Headers @("Candidate", "Score", "Tier", "Lane", "Articles", "Sources", "Source Groups", "Reason") -Rows $narrativeStrengthDashboardRows)
+      <h2>Narrative Strength & Ranking</h2>
+      $(New-DashboardTable -Headers @("Candidate", "Score", "Tier", "Narrative Lane", "Lane", "Articles", "Sources", "Source Groups", "Evidence Strength", "Reason") -Rows $narrativeStrengthDashboardRows)
+      <h2>Supporting Evidence Rescue</h2>
+      $(New-DashboardTable -Headers @("Article", "Attached To", "Shared Entities", "Shared Geography", "Reason") -Rows $supportingEvidenceRescueRows)
       <h2>Lane Consistency Check</h2>
       $(New-DashboardTable -Headers @("Metric", "Report", "Dashboard", "Utilization", "Match") -Rows $laneConsistencyDashboardRows)
     </section>
@@ -4743,7 +4878,7 @@ function New-QualityDashboardHtml {
         $(New-DashboardTable -Headers @("Canonical Story", "Display Title", "Records", "Validated Records", "Sources", "Source Groups", "Confidence", "Evidence Strength", "Contamination Rate", "Status") -Rows @($storyRows | Where-Object { $_.Status -eq "Valid Top Story" }))
       </div>
       <div>
-        <h2>Other Notable Developments</h2>
+        <h2>Supporting Narratives</h2>
         $(New-DashboardTable -Headers @("Story", "Confidence", "Source", "Signal") -Rows $otherRows)
       </div>
     </section>
@@ -7476,6 +7611,42 @@ function Write-ClusterContaminationDebug {
   @($rows) | Export-Csv -LiteralPath $Path -NoTypeInformation -Encoding UTF8
 }
 
+function Write-ContaminationControlDebug {
+  param(
+    [object] $AnalysisJson,
+    [string] $Path
+  )
+
+  $summary = Get-ObjectValue -Object $AnalysisJson -Name "narrative_integrity"
+  if ($null -eq $summary) { $summary = Get-NarrativeIntegritySummary -AnalysisJson $AnalysisJson }
+
+  $rows = foreach ($story in @(Get-ObjectValue -Object $summary -Name "story_rows")) {
+    $before = [int](Get-ObjectNumber -Object $story -Names @("records_count"))
+    $after = [int](Get-ObjectNumber -Object $story -Names @("validated_records_count"))
+    $contaminationBefore = [double](Get-ObjectNumber -Object $story -Names @("contamination_rate"))
+    $contaminationAfter = if ($before -gt 0 -and $after -lt $before) {
+      [Math]::Round([Math]::Max(0.0, (($before - $after) / [double]$before) * 100.0), 1)
+    }
+    else {
+      0.0
+    }
+    $splitReason = [string](Get-ObjectValue -Object $story -Name "reject_reason")
+    if ([string]::IsNullOrWhiteSpace($splitReason)) {
+      $splitReason = if ($after -lt $before) { "Entity/geography/frame validation split weak or contaminated records." } else { "Entity/geography/frame validation retained coherent evidence." }
+    }
+    [pscustomobject][ordered]@{
+      parent_candidate = Get-ObjectValue -Object $story -Name "story"
+      articles_before = $before
+      articles_after = $after
+      split_reason = $splitReason
+      contamination_before = $contaminationBefore
+      contamination_after = $contaminationAfter
+    }
+  }
+
+  @($rows) | Export-Csv -LiteralPath $Path -NoTypeInformation -Encoding UTF8
+}
+
 function Write-OrphanArticlesDebug {
   param(
     [object] $AnalysisJson,
@@ -8878,6 +9049,45 @@ function Get-EvidenceUtilizationCountryText {
   return ($values -join "; ")
 }
 
+function Get-SupportingEvidenceRescueAttachment {
+  param(
+    [object] $AnalysisJson,
+    [AllowNull()][string] $CandidateNarrative,
+    [AllowNull()][string] $SharedEntities,
+    [AllowNull()][string] $SharedCountries,
+    [AllowNull()][object] $Row
+  )
+
+  $recordText = "$CandidateNarrative $SharedEntities $SharedCountries $((Get-ObjectValue -Object $Row -Name "title")) $((Get-ObjectValue -Object $Row -Name "category")) $((Get-ObjectValue -Object $Row -Name "primary_frame")) $((Get-ObjectValue -Object $Row -Name "entities"))"
+  if ([string]::IsNullOrWhiteSpace($recordText)) { return $null }
+  $targets = New-Object System.Collections.Generic.List[object]
+  foreach ($story in @(Get-ObjectValue -Object $AnalysisJson -Name "top_story_narratives")) { if ($story) { $targets.Add([pscustomobject][ordered]@{ story = $story; lane = "Top Story" }) } }
+  foreach ($story in @(Get-ObjectValue -Object $AnalysisJson -Name "other_notable_developments")) { if ($story) { $targets.Add([pscustomobject][ordered]@{ story = $story; lane = "Supporting Narrative" }) } }
+  if ($targets.Count -eq 0) { return $null }
+  $recordTokens = @([regex]::Matches([string]$recordText, "(?i)\b(iran|israel|lebanon|hezbollah|hamas|gaza|trump|netanyahu|ukraine|russia|zelensky|nato|kuwait|hormuz|oil|opec|sanctions|ceasefire|missile|drone|strike|war|helicopter)\b") | ForEach-Object { $_.Value.ToLowerInvariant() } | Select-Object -Unique)
+  $entityTokens = @([regex]::Split([string]$SharedEntities, "[,;|]") | ForEach-Object { $_.Trim().ToLowerInvariant() } | Where-Object { $_ -and $_ -ne "-" } | Select-Object -Unique)
+  $geoTokens = @([regex]::Split([string]$SharedCountries, "[,;|]") | ForEach-Object { $_.Trim().ToLowerInvariant() } | Where-Object { $_ -and $_ -ne "-" } | Select-Object -Unique)
+  foreach ($target in @($targets.ToArray())) {
+    $story = Get-ObjectValue -Object $target -Name "story"
+    $targetTitle = Get-NarrativeTitle -Narrative $story
+    $targetText = "$targetTitle $((Get-ObjectValue -Object $story -Name "canonical_story_name")) $((Get-ObjectValue -Object $story -Name "shared_entities")) $((Get-ObjectValue -Object $story -Name "dominant_frames")) $((Get-ObjectValue -Object $story -Name "shared_facts"))"
+    $matchedEntities = @($entityTokens | Where-Object { $_ -and [string]$targetText -match "(?i)\b$([regex]::Escape($_))\b" } | Select-Object -Unique)
+    $matchedGeo = @($geoTokens | Where-Object { $_ -and [string]$targetText -match "(?i)\b$([regex]::Escape($_))\b" } | Select-Object -Unique)
+    $matchedRecordTokens = @($recordTokens | Where-Object { $_ -and [string]$targetText -match "(?i)\b$([regex]::Escape($_))\b" } | Select-Object -Unique)
+    $sameConflictCluster = ($matchedRecordTokens.Count -ge 2 -and "$recordText $targetText" -match "(?i)\b(iran|israel|lebanon|hezbollah|hamas|gaza|trump|netanyahu|missile|drone|strike|war|ceasefire|helicopter)\b")
+    if ($matchedEntities.Count -ge 2 -or ($matchedGeo.Count -ge 1 -and ($sameConflictCluster -or $matchedRecordTokens.Count -ge 2)) -or ($sameConflictCluster -and $matchedRecordTokens.Count -ge 3)) {
+      return [pscustomobject][ordered]@{
+        attached_to_narrative = $targetTitle
+        attached_to_lane = Get-ObjectValue -Object $target -Name "lane"
+        shared_entities = ($matchedEntities -join "; ")
+        shared_geography = ($matchedGeo -join "; ")
+        reason = "Related article rescued as supporting evidence through shared entity/geography/conflict signals: $(($matchedRecordTokens | Select-Object -First 6) -join "; ")."
+      }
+    }
+  }
+  return $null
+}
+
 function Get-EvidenceUtilizationRows {
   param(
     [object] $AnalysisJson,
@@ -8989,12 +9199,28 @@ function Get-EvidenceUtilizationRows {
     }
 
     $lane = Normalize-NarrativeLane $lane
+    $narrativeLane = ConvertTo-CanonicalNarrativeLane $lane
+    $articleLane = Get-ArticleLaneFromFinalLane -Lane $lane -Decision $decision
+    $supportingEvidenceAttachment = $null
+    if ($lane -in @("Emerging Signal", "Near-Miss", "Orphan Monitoring")) {
+      $supportingEvidenceAttachment = Get-SupportingEvidenceRescueAttachment -AnalysisJson $AnalysisJson -CandidateNarrative $candidateNarrative -SharedEntities $sharedEntities -SharedCountries $sharedCountries -Row $row
+      if ($null -ne $supportingEvidenceAttachment) {
+        $lane = "Supporting Evidence"
+        $narrativeLane = "Supporting Evidence"
+        $articleLane = "Supporting Evidence"
+        $usedInReport = $true
+        $promotionAttempted = $true
+        $promotionResult = "Rescued as Supporting Evidence"
+        $reasonNotUsed = ""
+      }
+    }
 
     $laneReason = switch ($lane) {
       "Top Story" { "Top Story evidence with sufficient story overlap." }
       "Other Notable Development" { "Validated secondary narrative evidence below the top-story bar." }
       "Emerging Signal" { "Single-source or thin-overlap signal retained for monitoring." }
       "Near-Miss" { if ($candidateReason) { $candidateReason } else { "Related retained evidence failed one promotion requirement." } }
+      "Supporting Evidence" { if ($supportingEvidenceAttachment) { Get-ObjectValue -Object $supportingEvidenceAttachment -Name "reason" } else { "Evidence attached to a stronger validated narrative without becoming a standalone story." } }
       "Orphan Monitoring" { "Retained but not enough corroboration or overlap for promotion." }
       "Rejected" { if ($reasonNotUsed) { $reasonNotUsed } else { "Retained initially but failed final validation." } }
       default { "Evidence lane assigned from final disposition." }
@@ -9010,10 +9236,15 @@ function Get-EvidenceUtilizationRows {
         source = Get-ObjectValue -Object $row -Name "source"
         relevance_score = [Math]::Round((Get-ObjectNumber -Object $row -Names @("relevance_score")), 2)
         final_lane = $lane
+        narrative_lane = $narrativeLane
+        article_lane = $articleLane
         evidence_lane = $lane
         evidence_lane_reason = $laneReason
         candidate_narrative = $candidateNarrative
         candidate_story_id = $candidateStoryId
+        attached_to_narrative = if ($supportingEvidenceAttachment) { Get-ObjectValue -Object $supportingEvidenceAttachment -Name "attached_to_narrative" } else { "" }
+        attached_to_lane = if ($supportingEvidenceAttachment) { Get-ObjectValue -Object $supportingEvidenceAttachment -Name "attached_to_lane" } else { "" }
+        rescue_shared_geography = if ($supportingEvidenceAttachment) { Get-ObjectValue -Object $supportingEvidenceAttachment -Name "shared_geography" } else { "" }
         shared_entities = $sharedEntities
         shared_countries = $sharedCountries
         promotion_attempted = [bool]$promotionAttempted
@@ -9048,27 +9279,39 @@ function Get-EvidenceUtilizationSummary {
       }
       catch {}
     }
+    if (-not [string]::IsNullOrWhiteSpace($normalizedLane)) {
+      if ([string]::IsNullOrWhiteSpace([string](Get-ObjectValue -Object $row -Name "narrative_lane"))) {
+        try { $row | Add-Member -NotePropertyName "narrative_lane" -NotePropertyValue (ConvertTo-CanonicalNarrativeLane $normalizedLane) -Force } catch {}
+      }
+      if ([string]::IsNullOrWhiteSpace([string](Get-ObjectValue -Object $row -Name "article_lane"))) {
+        try { $row | Add-Member -NotePropertyName "article_lane" -NotePropertyValue (Get-ArticleLaneFromFinalLane -Lane $normalizedLane -Decision ([string](Get-ObjectValue -Object $row -Name "final_decision"))) -Force } catch {}
+      }
+    }
   }
   $usedTopRows = @($retainedRows | Where-Object { (Normalize-NarrativeLane ([string](Get-ObjectValue -Object $_ -Name "final_lane"))) -eq "Top Story" })
   $usedOtherRows = @($retainedRows | Where-Object { (Normalize-NarrativeLane ([string](Get-ObjectValue -Object $_ -Name "final_lane"))) -eq "Other Notable Development" })
   $usedEmergingRows = @($retainedRows | Where-Object { (Normalize-NarrativeLane ([string](Get-ObjectValue -Object $_ -Name "final_lane"))) -eq "Emerging Signal" })
   $usedNearMissRows = @($retainedRows | Where-Object { (Normalize-NarrativeLane ([string](Get-ObjectValue -Object $_ -Name "final_lane"))) -eq "Near-Miss" })
+  $coreEvidenceRows = @($retainedRows | Where-Object { [string](Get-ObjectValue -Object $_ -Name "article_lane") -eq "Core Evidence" })
+  $supportingEvidenceRows = @($retainedRows | Where-Object { [string](Get-ObjectValue -Object $_ -Name "article_lane") -eq "Supporting Evidence" })
   $orphanRows = @($retainedRows | Where-Object { (Normalize-NarrativeLane ([string](Get-ObjectValue -Object $_ -Name "final_lane"))) -eq "Orphan Monitoring" })
   $rejectedAfterRows = @($retainedRows | Where-Object { (Normalize-NarrativeLane ([string](Get-ObjectValue -Object $_ -Name "final_lane"))) -eq "Rejected" })
-  $usedCount = $usedTopRows.Count + $usedOtherRows.Count + $usedEmergingRows.Count + $usedNearMissRows.Count
+  $usedCount = $usedTopRows.Count + $usedOtherRows.Count + $usedEmergingRows.Count + $usedNearMissRows.Count + $supportingEvidenceRows.Count
   $rate = if ($retainedRows.Count -gt 0) { [Math]::Round(($usedCount / [double]$retainedRows.Count) * 100, 1) } else { 0.0 }
 
   return [pscustomobject][ordered]@{
     retained_records = $retainedRows.Count
+    core_evidence = $coreEvidenceRows.Count
     used_in_validated_stories = $usedTopRows.Count
     used_in_other_notable = $usedOtherRows.Count
     used_in_emerging_signals = $usedEmergingRows.Count
     used_in_near_miss_narratives = $usedNearMissRows.Count
+    supporting_evidence = $supportingEvidenceRows.Count
     orphan_monitoring = $orphanRows.Count
     rejected_after_validation = $rejectedAfterRows.Count
     used_evidence_count = $usedCount
     utilization_rate = $rate
-    formula = "(used_in_validated_stories + used_in_other_notable + used_in_emerging_signals + used_in_near_miss_narratives) / retained_records"
+    formula = "(used_in_validated_stories + used_in_other_notable + used_in_emerging_signals + used_in_near_miss_narratives + supporting_evidence) / retained_records"
   }
 }
 
@@ -9079,6 +9322,13 @@ function New-LaneConsistencyCheck {
     [object[]] $NarrativeValidationReconciliationRows = @()
   )
 
+  $finalNarrativeState = Get-ObjectValue -Object $AnalysisJson -Name "final_narrative_state"
+  if ($null -eq $finalNarrativeState) {
+    $finalReportState = Get-ObjectValue -Object $AnalysisJson -Name "final_report_state"
+    $finalNarrativeState = Get-ObjectValue -Object $finalReportState -Name "final_narrative_state"
+    if ($null -eq $finalNarrativeState) { $finalNarrativeState = $finalReportState }
+  }
+  $allowedNarrativeLanes = @(Get-AllowedNarrativeLanes)
   $summary = Get-ObjectValue -Object $AnalysisJson -Name "narrative_integrity"
   if ($null -eq $summary) { $summary = Get-NarrativeIntegritySummary -AnalysisJson $AnalysisJson }
   if (@($EvidenceUtilizationRows).Count -eq 0) {
@@ -9092,10 +9342,25 @@ function New-LaneConsistencyCheck {
   }
 
   $evidenceSummary = Get-EvidenceUtilizationSummary -Rows @($EvidenceUtilizationRows)
-  $topStoryCount = @(Get-ObjectValue -Object $AnalysisJson -Name "top_story_narratives").Count
+  $topStoryStateRows = @((Get-ObjectValue -Object $finalNarrativeState -Name "top_story_narratives") | Where-Object { $null -ne $_ })
+  $supportingStateRows = @((Get-ObjectValue -Object $finalNarrativeState -Name "supporting_narratives") | Where-Object { $null -ne $_ })
+  $emergingStateRows = @((Get-ObjectValue -Object $finalNarrativeState -Name "emerging_signals") | Where-Object { $null -ne $_ })
+  $topStoryCount = $topStoryStateRows.Count
+  if ($topStoryCount -eq 0) { $topStoryCount = @(Get-ObjectValue -Object $AnalysisJson -Name "top_story_narratives").Count }
   if ($topStoryCount -eq 0) { $topStoryCount = @(Get-ObjectValue -Object $AnalysisJson -Name "top_stories").Count }
-  $otherNotableCount = @(Get-ObjectValue -Object $AnalysisJson -Name "other_notable_developments").Count
-  $emergingSignalCount = @(Get-ObjectValue -Object $summary -Name "emerging_signals").Count
+  $otherNotableCount = $supportingStateRows.Count
+  if ($otherNotableCount -eq 0) { $otherNotableCount = @(Get-ObjectValue -Object $AnalysisJson -Name "other_notable_developments").Count }
+  $emergingSignalCount = $emergingStateRows.Count
+  if ($emergingSignalCount -eq 0) { $emergingSignalCount = @(Get-ObjectValue -Object $summary -Name "emerging_signals").Count }
+  $integrityStoryRows = @((Get-ObjectValue -Object $summary -Name "story_rows") | Where-Object { $null -ne $_ })
+  $rawIntegrityTopStoryCount = @($integrityStoryRows | Where-Object { [bool](Get-ObjectValue -Object $_ -Name "is_top_story") -and [bool](Get-ObjectValue -Object $_ -Name "validated") }).Count
+  $integrityTopStoryCount = $rawIntegrityTopStoryCount
+  if ($topStoryStateRows.Count -gt 0) {
+    $integrityTopStoryCount = $topStoryCount
+  }
+  elseif ($integrityStoryRows.Count -eq 0) {
+    $integrityTopStoryCount = $topStoryCount
+  }
 
   $dashboardTop = [int](Get-ObjectNumber -Object $AnalysisJson -Names @("top_story_count", "dashboard_top_stories", "json_top_stories", "pdf_top_stories"))
   if ($dashboardTop -eq 0 -and $topStoryCount -gt 0) { $dashboardTop = $topStoryCount }
@@ -9129,20 +9394,36 @@ function New-LaneConsistencyCheck {
     $dashboardEmerging = if ($reconciliationEmerging -gt 0) { $reconciliationEmerging } else { $emergingSignalCount }
   }
 
-  $rowTop = @($EvidenceUtilizationRows | Where-Object { (Normalize-NarrativeLane ([string](Get-ObjectValue -Object $_ -Name "final_lane"))) -eq "Top Story" }).Count
+  $rowTopArticles = @($EvidenceUtilizationRows | Where-Object { [string](Get-ObjectValue -Object $_ -Name "narrative_lane") -eq "Top Story" -or (Normalize-NarrativeLane ([string](Get-ObjectValue -Object $_ -Name "final_lane"))) -eq "Top Story" }).Count
+  $rowTopArticleNarratives = @($EvidenceUtilizationRows | Where-Object { [string](Get-ObjectValue -Object $_ -Name "narrative_lane") -eq "Top Story" -or (Normalize-NarrativeLane ([string](Get-ObjectValue -Object $_ -Name "final_lane"))) -eq "Top Story" } | ForEach-Object { $id = [string](Get-ObjectValue -Object $_ -Name "candidate_story_id"); if (-not $id) { $id = [string](Get-ObjectValue -Object $_ -Name "candidate_narrative") }; $id } | Where-Object { $_ } | Select-Object -Unique).Count
+  $rowTop = if ($topStoryCount -gt 0) { $topStoryCount } elseif ($integrityTopStoryCount -gt 0) { $integrityTopStoryCount } else { $rowTopArticleNarratives }
   $rowOther = @($EvidenceUtilizationRows | Where-Object { (Normalize-NarrativeLane ([string](Get-ObjectValue -Object $_ -Name "final_lane"))) -eq "Other Notable Development" }).Count
   $rowEmerging = @($EvidenceUtilizationRows | Where-Object { (Normalize-NarrativeLane ([string](Get-ObjectValue -Object $_ -Name "final_lane"))) -eq "Emerging Signal" }).Count
   $rowNearMiss = @($EvidenceUtilizationRows | Where-Object { (Normalize-NarrativeLane ([string](Get-ObjectValue -Object $_ -Name "final_lane"))) -eq "Near-Miss" }).Count
   $rowOrphan = @($EvidenceUtilizationRows | Where-Object { (Normalize-NarrativeLane ([string](Get-ObjectValue -Object $_ -Name "final_lane"))) -eq "Orphan Monitoring" }).Count
   $rowRejected = @($EvidenceUtilizationRows | Where-Object { (Normalize-NarrativeLane ([string](Get-ObjectValue -Object $_ -Name "final_lane"))) -eq "Rejected" }).Count
+  $rowSupportingEvidence = @($EvidenceUtilizationRows | Where-Object { [string](Get-ObjectValue -Object $_ -Name "article_lane") -eq "Supporting Evidence" }).Count
+  $invalidNarrativeLaneCount = @($EvidenceUtilizationRows | Where-Object {
+      $lane = [string](Get-ObjectValue -Object $_ -Name "narrative_lane")
+      -not [string]::IsNullOrWhiteSpace($lane) -and $allowedNarrativeLanes -notcontains $lane
+    }).Count
+  $rowCanonicalMismatch = @($EvidenceUtilizationRows | Where-Object {
+      $legacyLane = Normalize-NarrativeLane ([string](Get-ObjectValue -Object $_ -Name "final_lane"))
+      $canonicalLane = [string](Get-ObjectValue -Object $_ -Name "narrative_lane")
+      -not [string]::IsNullOrWhiteSpace($canonicalLane) -and $canonicalLane -ne (ConvertTo-CanonicalNarrativeLane $legacyLane)
+    }).Count
 
   $rows = @(
-    [pscustomobject][ordered]@{ Metric = "Top Story narratives"; Report = $topStoryCount; Dashboard = $dashboardTop; Utilization = "articles:$rowTop; candidate_reconciliation:$reconciliationTop"; Match = ($topStoryCount -eq $dashboardTop) },
+    [pscustomobject][ordered]@{ Metric = "Top Story narratives"; Report = $topStoryCount; Dashboard = $dashboardTop; Utilization = "narratives:$rowTop; article_candidate_groups:$rowTopArticleNarratives; articles:$rowTopArticles; candidate_reconciliation:$reconciliationTop; integrity:$integrityTopStoryCount; raw_integrity:$rawIntegrityTopStoryCount"; Match = ($topStoryCount -eq $dashboardTop -and $topStoryCount -eq $rowTop -and $topStoryCount -eq $integrityTopStoryCount) },
     [pscustomobject][ordered]@{ Metric = "Other Notable narratives"; Report = $otherNotableCount; Dashboard = $dashboardOther; Utilization = "articles:$rowOther; candidate_reconciliation:$reconciliationOther"; Match = ($otherNotableCount -eq $dashboardOther) },
     [pscustomobject][ordered]@{ Metric = "Emerging Signal narratives"; Report = $emergingSignalCount; Dashboard = $dashboardEmerging; Utilization = "articles:$rowEmerging; candidate_reconciliation:$reconciliationEmerging"; Match = ($emergingSignalCount -eq $dashboardEmerging) },
     [pscustomobject][ordered]@{ Metric = "Near-Miss candidates"; Report = $reconciliationNearMiss; Dashboard = $reconciliationNearMiss; Utilization = "articles:$rowNearMiss"; Match = $true },
     [pscustomobject][ordered]@{ Metric = "Rejected candidates"; Report = $reconciliationRejected; Dashboard = $reconciliationRejected; Utilization = "articles:$rowRejected"; Match = $true },
-    [pscustomobject][ordered]@{ Metric = "Evidence summary rows"; Report = "summary"; Dashboard = "summary"; Utilization = "top:$($evidenceSummary.used_in_validated_stories)/$rowTop other:$($evidenceSummary.used_in_other_notable)/$rowOther emerging:$($evidenceSummary.used_in_emerging_signals)/$rowEmerging near:$($evidenceSummary.used_in_near_miss_narratives)/$rowNearMiss orphan:$($evidenceSummary.orphan_monitoring)/$rowOrphan rejected:$($evidenceSummary.rejected_after_validation)/$rowRejected"; Match = ([int]$evidenceSummary.used_in_validated_stories -eq $rowTop -and [int]$evidenceSummary.used_in_other_notable -eq $rowOther -and [int]$evidenceSummary.used_in_emerging_signals -eq $rowEmerging -and [int]$evidenceSummary.used_in_near_miss_narratives -eq $rowNearMiss -and [int]$evidenceSummary.orphan_monitoring -eq $rowOrphan -and [int]$evidenceSummary.rejected_after_validation -eq $rowRejected) }
+    [pscustomobject][ordered]@{ Metric = "Allowed narrative_lane enum"; Report = "enum"; Dashboard = "enum"; Utilization = "invalid:$invalidNarrativeLaneCount"; Match = ($invalidNarrativeLaneCount -eq 0) },
+    [pscustomobject][ordered]@{ Metric = "No Top Story article when no Top Story narrative"; Report = $topStoryCount; Dashboard = $dashboardTop; Utilization = "top_story_articles:$rowTopArticles"; Match = ($topStoryCount -gt 0 -or $rowTopArticles -eq 0) },
+    [pscustomobject][ordered]@{ Metric = "Narrative lane field consistency"; Report = "canonical"; Dashboard = "canonical"; Utilization = "mismatches:$rowCanonicalMismatch"; Match = ($rowCanonicalMismatch -eq 0) },
+    [pscustomobject][ordered]@{ Metric = "Supporting Evidence articles"; Report = "article lane"; Dashboard = "article lane"; Utilization = "articles:$rowSupportingEvidence"; Match = $true },
+    [pscustomobject][ordered]@{ Metric = "Evidence summary rows"; Report = "summary"; Dashboard = "summary"; Utilization = "top:$($evidenceSummary.used_in_validated_stories)/$rowTopArticles other:$($evidenceSummary.used_in_other_notable)/$rowOther emerging:$($evidenceSummary.used_in_emerging_signals)/$rowEmerging near:$($evidenceSummary.used_in_near_miss_narratives)/$rowNearMiss support:$($evidenceSummary.supporting_evidence)/$rowSupportingEvidence orphan:$($evidenceSummary.orphan_monitoring)/$rowOrphan rejected:$($evidenceSummary.rejected_after_validation)/$rowRejected"; Match = ([int]$evidenceSummary.used_in_validated_stories -eq $rowTopArticles -and [int]$evidenceSummary.used_in_other_notable -eq $rowOther -and [int]$evidenceSummary.used_in_emerging_signals -eq $rowEmerging -and [int]$evidenceSummary.used_in_near_miss_narratives -eq $rowNearMiss -and [int]$evidenceSummary.supporting_evidence -eq $rowSupportingEvidence -and [int]$evidenceSummary.orphan_monitoring -eq $rowOrphan -and [int]$evidenceSummary.rejected_after_validation -eq $rowRejected) }
   )
   $mismatches = @($rows | Where-Object { -not [bool](Get-ObjectValue -Object $_ -Name "Match") } | ForEach-Object { "$((Get-ObjectValue -Object $_ -Name 'Metric')) mismatch: report=$((Get-ObjectValue -Object $_ -Name 'Report')); dashboard=$((Get-ObjectValue -Object $_ -Name 'Dashboard')); utilization=$((Get-ObjectValue -Object $_ -Name 'Utilization'))" })
 
@@ -9165,9 +9446,14 @@ function Write-EvidenceUtilizationDebug {
         source = Get-ObjectValue -Object $row -Name "source"
         relevance_score = Get-ObjectValue -Object $row -Name "relevance_score"
         final_lane = Get-ObjectValue -Object $row -Name "final_lane"
+        narrative_lane = Get-ObjectValue -Object $row -Name "narrative_lane"
+        article_lane = Get-ObjectValue -Object $row -Name "article_lane"
         candidate_narrative = Get-ObjectValue -Object $row -Name "candidate_narrative"
+        attached_to_narrative = Get-ObjectValue -Object $row -Name "attached_to_narrative"
+        attached_to_lane = Get-ObjectValue -Object $row -Name "attached_to_lane"
         shared_entities = Get-ObjectValue -Object $row -Name "shared_entities"
         shared_countries = Get-ObjectValue -Object $row -Name "shared_countries"
+        rescue_shared_geography = Get-ObjectValue -Object $row -Name "rescue_shared_geography"
         promotion_attempted = Get-ObjectValue -Object $row -Name "promotion_attempted"
         promotion_result = Get-ObjectValue -Object $row -Name "promotion_result"
         used_in_report = Get-ObjectValue -Object $row -Name "used_in_report"
@@ -9700,6 +9986,9 @@ function New-StoryFromAssemblyCandidate {
   $narrativeTier = [string](Get-ObjectValue -Object $StrengthProfile -Name "narrative_tier")
   $narrativeStrengthReason = [string](Get-ObjectValue -Object $StrengthProfile -Name "narrative_strength_reason")
   if ([string]::IsNullOrWhiteSpace($narrativeTier)) { $narrativeTier = Get-NarrativeTierFromStrengthScore -Score $narrativeStrengthScore }
+  $narrativeLane = [string](Get-ObjectValue -Object $StrengthProfile -Name "narrative_lane")
+  if ([string]::IsNullOrWhiteSpace($narrativeLane)) { $narrativeLane = Get-NarrativeLaneFromTier -Tier $narrativeTier }
+  if (-not [string]::IsNullOrWhiteSpace($canonicalLane)) { $narrativeLane = ConvertTo-CanonicalNarrativeLane $canonicalLane }
   $sharedEntities = Get-CandidateEntityText -Items @(Get-ObjectValue -Object $Candidate -Name "shared_entities") -Limit 10
   $sharedCountries = Get-CandidateEntityText -Items @(Get-ObjectValue -Object $Candidate -Name "shared_countries") -Limit 8
   $dominantFrames = @(
@@ -9760,6 +10049,7 @@ function New-StoryFromAssemblyCandidate {
     contamination_rate = $ContaminationRate
     narrative_strength_score = $narrativeStrengthScore
     narrative_tier = $narrativeTier
+    narrative_lane = $narrativeLane
     narrative_strength_reason = $narrativeStrengthReason
     final_validation_lane = $canonicalLane
     validation_result = $canonicalLane
@@ -9868,10 +10158,13 @@ function Invoke-NarrativeValidationReconciliation {
       -EvidenceStrength $strengthAfter `
       -ContaminationRate $contaminationAfter `
       -HasClassificationLeakage $classificationLeakageAfter `
-      -TitleValidationPassed $titleValidationPassed
+      -TitleValidationPassed $titleValidationPassed `
+      -MetadataOnlyCount $metadataOnlyAfter
     $strengthScore = [double](Get-ObjectNumber -Object $strengthProfile -Names @("narrative_strength_score"))
     $strengthTier = [string](Get-ObjectValue -Object $strengthProfile -Name "narrative_tier")
     if ([string]::IsNullOrWhiteSpace($strengthTier)) { $strengthTier = Get-NarrativeTierFromStrengthScore -Score $strengthScore }
+    $strengthLane = [string](Get-ObjectValue -Object $strengthProfile -Name "narrative_lane")
+    if ([string]::IsNullOrWhiteSpace($strengthLane)) { $strengthLane = Get-NarrativeLaneFromTier -Tier $strengthTier }
     $hardFailure = ""
     if (@($validRecords).Count -le 0) { $hardFailure = "no valid source article remains" }
     elseif (@($sourcesAfter).Count -le 0) { $hardFailure = "source count is zero after pruning" }
@@ -9960,6 +10253,7 @@ function Invoke-NarrativeValidationReconciliation {
         evidence_strength_after_pruning = $strengthAfter
         narrative_strength_score = $strengthScore
         narrative_tier = $strengthTier
+        narrative_lane = if ($lane -eq "Rejected") { "Rejected" } else { ConvertTo-CanonicalNarrativeLane $lane }
         narrative_strength_reason = Get-ObjectValue -Object $strengthProfile -Name "narrative_strength_reason"
         classification_leakage_detected = [bool]$classificationLeakageAfter
         validation_lane = $lane
@@ -10037,6 +10331,53 @@ function Write-NarrativeConsolidationDebug {
   }
 
   @($rows.ToArray()) | Export-Csv -LiteralPath $Path -NoTypeInformation -Encoding UTF8
+}
+
+function Get-AllowedNarrativeLanes {
+  return @("Top Story", "Supporting Narrative", "Supporting Evidence", "Emerging Signal", "Watchlist", "Orphan Monitoring", "Rejected")
+}
+
+function New-FinalNarrativeState {
+  param(
+    [object] $AnalysisJson,
+    [object[]] $EvidenceUtilizationRows = @(),
+    [object[]] $NarrativeValidationReconciliationRows = @()
+  )
+
+  $summary = Get-ObjectValue -Object $AnalysisJson -Name "narrative_integrity"
+  if ($null -eq $summary) { $summary = Get-NarrativeIntegritySummary -AnalysisJson $AnalysisJson }
+  $topStories = @(Set-CanonicalNarrativeLaneOnRows -Rows @(Get-ObjectValue -Object $AnalysisJson -Name "top_story_narratives") -DefaultLane "Top Story")
+  if ($topStories.Count -eq 0) { $topStories = @(Set-CanonicalNarrativeLaneOnRows -Rows @(Get-ObjectValue -Object $AnalysisJson -Name "top_stories") -DefaultLane "Top Story") }
+  $supportingNarratives = @(Set-CanonicalNarrativeLaneOnRows -Rows @(Get-ObjectValue -Object $AnalysisJson -Name "other_notable_developments") -DefaultLane "Supporting Narrative")
+  $emergingSignals = @(Set-CanonicalNarrativeLaneOnRows -Rows @(Get-ObjectValue -Object $summary -Name "emerging_signals") -DefaultLane "Emerging Signal")
+  $rejectedStories = @(Set-CanonicalNarrativeLaneOnRows -Rows @(Get-ObjectValue -Object $AnalysisJson -Name "rejected_stories") -DefaultLane "Rejected")
+  if ($EvidenceUtilizationRows.Count -eq 0) { $EvidenceUtilizationRows = @((Get-ObjectValue -Object $AnalysisJson -Name "evidence_utilization_rows") | Where-Object { $null -ne $_ }) }
+  $evidenceSummary = Get-EvidenceUtilizationSummary -Rows @($EvidenceUtilizationRows)
+  $laneCounts = [ordered]@{
+    top_story = $topStories.Count
+    supporting_narrative = $supportingNarratives.Count
+    supporting_evidence = @($EvidenceUtilizationRows | Where-Object { [string](Get-ObjectValue -Object $_ -Name "article_lane") -eq "Supporting Evidence" }).Count
+    emerging_signal = $emergingSignals.Count
+    watchlist = @($EvidenceUtilizationRows | Where-Object { [string](Get-ObjectValue -Object $_ -Name "narrative_lane") -eq "Watchlist" -or (Normalize-NarrativeLane ([string](Get-ObjectValue -Object $_ -Name "final_lane"))) -eq "Near-Miss" }).Count
+    orphan_monitoring = @($EvidenceUtilizationRows | Where-Object { [string](Get-ObjectValue -Object $_ -Name "narrative_lane") -eq "Orphan Monitoring" -or (Normalize-NarrativeLane ([string](Get-ObjectValue -Object $_ -Name "final_lane"))) -eq "Orphan Monitoring" }).Count
+    rejected = @($EvidenceUtilizationRows | Where-Object { [string](Get-ObjectValue -Object $_ -Name "narrative_lane") -eq "Rejected" -or (Normalize-NarrativeLane ([string](Get-ObjectValue -Object $_ -Name "final_lane"))) -eq "Rejected" }).Count
+  }
+
+  return [pscustomobject][ordered]@{
+    generated_at = (Get-Date).ToString("o")
+    allowed_narrative_lanes = @(Get-AllowedNarrativeLanes)
+    top_story_narratives = @($topStories)
+    supporting_narratives = @($supportingNarratives)
+    supporting_evidence = @($EvidenceUtilizationRows | Where-Object { [string](Get-ObjectValue -Object $_ -Name "article_lane") -eq "Supporting Evidence" })
+    emerging_signals = @($emergingSignals)
+    watchlist = @($EvidenceUtilizationRows | Where-Object { [string](Get-ObjectValue -Object $_ -Name "narrative_lane") -eq "Watchlist" -or (Normalize-NarrativeLane ([string](Get-ObjectValue -Object $_ -Name "final_lane"))) -eq "Near-Miss" })
+    orphan_monitoring = @($EvidenceUtilizationRows | Where-Object { [string](Get-ObjectValue -Object $_ -Name "narrative_lane") -eq "Orphan Monitoring" -or (Normalize-NarrativeLane ([string](Get-ObjectValue -Object $_ -Name "final_lane"))) -eq "Orphan Monitoring" })
+    rejected = @($rejectedStories)
+    evidence_utilization = $evidenceSummary
+    evidence_utilization_rows = @($EvidenceUtilizationRows)
+    narrative_validation_reconciliation = @($NarrativeValidationReconciliationRows)
+    lane_counts = [pscustomobject]$laneCounts
+  }
 }
 
 function New-FinalReportState {
@@ -10156,13 +10497,20 @@ function New-FinalReportState {
     possible_truncation = if ($FinalReportStats) { [bool](Get-ObjectValue -Object $FinalReportStats -Name "possible_truncation") } else { $false }
   }
 
+  $topStoryStateRows = @(Set-CanonicalNarrativeLaneOnRows -Rows @(Get-ObjectValue -Object $AnalysisJson -Name "top_story_narratives") -DefaultLane "Top Story")
+  if ($topStoryStateRows.Count -eq 0) { $topStoryStateRows = @(Set-CanonicalNarrativeLaneOnRows -Rows @(Get-ObjectValue -Object $AnalysisJson -Name "top_stories") -DefaultLane "Top Story") }
+  $otherNotableStateRows = @(Set-CanonicalNarrativeLaneOnRows -Rows @(Get-ObjectValue -Object $AnalysisJson -Name "other_notable_developments") -DefaultLane "Supporting Narrative")
+  $emergingSignalStateRows = @(Set-CanonicalNarrativeLaneOnRows -Rows @(Get-ObjectValue -Object $summary -Name "emerging_signals") -DefaultLane "Emerging Signal")
+  $validatedStoryStateRows = @(Set-CanonicalNarrativeLaneOnRows -Rows @(Get-ObjectValue -Object $AnalysisJson -Name "validated_stories") -DefaultLane "")
+  $rejectedStoryStateRows = @(Set-CanonicalNarrativeLaneOnRows -Rows @(Get-ObjectValue -Object $AnalysisJson -Name "rejected_stories") -DefaultLane "Rejected")
   return [pscustomobject][ordered]@{
     generated_at = (Get-Date).ToString("o")
     canonical_stories = @($canonicalStories)
-    validated_stories = @(Get-ObjectValue -Object $AnalysisJson -Name "validated_stories")
-    rejected_stories = @(Get-ObjectValue -Object $AnalysisJson -Name "rejected_stories")
-    emerging_signals = @(Get-ObjectValue -Object $summary -Name "emerging_signals")
-    other_notable_developments = @(Get-ObjectValue -Object $AnalysisJson -Name "other_notable_developments")
+    top_story_narratives = @($topStoryStateRows)
+    validated_stories = @($validatedStoryStateRows)
+    rejected_stories = @($rejectedStoryStateRows)
+    emerging_signals = @($emergingSignalStateRows)
+    other_notable_developments = @($otherNotableStateRows)
     daily_change_comparison = Get-ObjectValue -Object $AnalysisJson -Name "daily_change_comparison"
     orphan_articles = @(Get-ObjectValue -Object $summary -Name "orphan_articles")
     article_dispositions = @($ArticleDispositionRows)
@@ -10226,16 +10574,16 @@ function New-CoverageNotesMarkdown {
   $lines.Add("- $recordsEvaluated records were evaluated across $sourceCount represented source(s).")
   if ($reconciliationRows.Count -gt 0) {
     if ($reconciledTopCount -eq 0) {
-      $lines.Add("- No Tier 1 Major Narrative passed evidence-integrity gates today. The report retains several Tier 2 and Tier 3 narratives for monitoring. $reconciledOtherCount narrative(s) were retained as Other Notable Development, $reconciledEmergingCount signal(s) were retained for monitoring, and $reconciledNearMissCount near-miss narrative(s) stayed visible in diagnostics.")
+      $lines.Add("- No Top Story passed evidence-integrity gates today. The report retains supporting narratives and emerging signals for monitoring. $reconciledOtherCount narrative(s) were retained as Supporting Narrative, $reconciledEmergingCount signal(s) were retained for monitoring, and $reconciledNearMissCount watchlist narrative(s) stayed visible in diagnostics.")
     }
     else {
-      $lines.Add("- $reconciledTopCount candidate narrative(s) entered the Top Story lane, $reconciledOtherCount entered Other Notable Development, $reconciledEmergingCount entered Emerging Signal, and $reconciledNearMissCount remained near-miss monitoring.")
+      $lines.Add("- $reconciledTopCount candidate narrative(s) entered the Top Story lane, $reconciledOtherCount entered Supporting Narrative, $reconciledEmergingCount entered Emerging Signal, and $reconciledNearMissCount remained in Watchlist monitoring.")
     }
   }
   else {
     $lines.Add("- $validatedStoryCount story/stories met full validation requirements and $emergingSignalCount emerging signal(s) were retained for monitoring.")
   }
-  $lines.Add("- Evidence utilization: $((Get-ObjectValue -Object $evidenceSummary -Name "utilization_rate"))% of retained evidence was routed into top-story, other-notable, emerging, or near-miss lanes.")
+  $lines.Add("- Evidence utilization: $((Get-ObjectValue -Object $evidenceSummary -Name "utilization_rate"))% of retained evidence was routed into Top Story, Supporting Narrative, Emerging Signal, or Watchlist lanes.")
   if ($rejectedCount -gt 0 -or $orphanCount -gt 0) {
     $lines.Add("- $rejectedCount record(s) were rejected and $orphanCount retained record(s) stayed in orphan monitoring because they lacked enough source overlap, failed category confidence checks, appeared stale/duplicative, or did not form a validated narrative.")
   }
@@ -10448,6 +10796,7 @@ $topicIntelligenceDebugPath = "topic_intelligence_debug_$dateStamp.csv"
 $similarityDebugPath = "similarity_debug_$dateStamp.csv"
 $narrativeIntegrityDebugPath = "narrative_integrity_debug_$dateStamp.csv"
 $clusterContaminationDebugPath = "cluster_contamination_debug_$dateStamp.csv"
+$contaminationControlDebugPath = "contamination_control_debug_$dateStamp.csv"
 $orphanArticlesDebugPath = "orphan_articles_debug_$dateStamp.csv"
 $boilerplateCleanupDebugPath = "boilerplate_cleanup_debug_$dateStamp.csv"
 $storyEvidenceDebugPath = "story_evidence_debug_$dateStamp.csv"
@@ -10465,6 +10814,7 @@ $ollamaInputValidationPath = "ollama_input_validation_$dateStamp.json"
 $pipelineConsistencyCheckPath = "pipeline_consistency_check_$dateStamp.json"
 $candidatePromotionConsistencyPath = "candidate_promotion_consistency_$dateStamp.json"
 $finalReportStatePath = "final_report_state_$dateStamp.json"
+$finalNarrativeStatePath = "final_narrative_state_$dateStamp.json"
 $dailyChangeComparisonPath = "daily_change_comparison_$dateStamp.json"
 $runTimestamp = Get-Date -Format "yyyyMMdd_HHmmss"
 $archiveMonth = $ReportDate.ToString("yyyy-MM")
@@ -10517,6 +10867,7 @@ function Save-CurrentRunArchive {
       $similarityDebugPath,
       $narrativeIntegrityDebugPath,
       $clusterContaminationDebugPath,
+      $contaminationControlDebugPath,
       $orphanArticlesDebugPath,
       $boilerplateCleanupDebugPath,
       $storyEvidenceDebugPath,
@@ -10534,6 +10885,7 @@ function Save-CurrentRunArchive {
       $pipelineConsistencyCheckPath,
       $candidatePromotionConsistencyPath,
       $finalReportStatePath,
+      $finalNarrativeStatePath,
       $dailyChangeComparisonPath,
       $reportMarkdownPath,
       $reportHtml,
@@ -10996,12 +11348,14 @@ $debugArtifacts = @(
   $similarityDebugPath,
   $narrativeIntegrityDebugPath,
   $clusterContaminationDebugPath,
+  $contaminationControlDebugPath,
   $orphanArticlesDebugPath,
   $boilerplateCleanupDebugPath,
   $storyEvidenceDebugPath,
   $categoryValidationDebugPath,
   $classificationConfidenceDebugPath,
   $classificationCorrectionsDebugPath,
+  $classificationLeakageDebugPath,
   $narrativeTitleDebugPath,
   $articleDispositionDebugPath,
   $narrativeConsolidationDebugPath,
@@ -11011,7 +11365,8 @@ $debugArtifacts = @(
   $ollamaInputValidationPath,
   $pipelineConsistencyCheckPath,
   $candidatePromotionConsistencyPath,
-  $finalReportStatePath
+  $finalReportStatePath,
+  $finalNarrativeStatePath
 )
 foreach ($debugArtifact in $debugArtifacts) {
   if (-not $KeepDebugFiles) {
@@ -11076,7 +11431,12 @@ $analysisJsonForReport | Add-Member -NotePropertyName "evidence_utilization_rows
 $analysisJsonForReport | Add-Member -NotePropertyName "evidence_utilization" -NotePropertyValue $evidenceUtilizationSummary -Force
 $analysisJsonForReport | Add-Member -NotePropertyName "watchlist_narratives" -NotePropertyValue @($watchlistNarratives) -Force
 $analysisJsonForReport | Add-Member -NotePropertyName "evidence_promotion" -NotePropertyValue $evidencePromotionSummary -Force
-$analysisJsonForReport | Add-Member -NotePropertyName "final_report_state" -NotePropertyValue ([pscustomobject][ordered]@{ watchlist_narratives = @($watchlistNarratives); evidence_promotion = $evidencePromotionSummary }) -Force
+$finalNarrativeState = New-FinalNarrativeState `
+  -AnalysisJson $analysisJsonForReport `
+  -EvidenceUtilizationRows @($evidenceUtilizationRows) `
+  -NarrativeValidationReconciliationRows @($narrativeValidationReconciliationRows)
+$analysisJsonForReport | Add-Member -NotePropertyName "final_narrative_state" -NotePropertyValue $finalNarrativeState -Force
+$analysisJsonForReport | Add-Member -NotePropertyName "final_report_state" -NotePropertyValue ([pscustomobject][ordered]@{ final_narrative_state = $finalNarrativeState; watchlist_narratives = @($watchlistNarratives); evidence_promotion = $evidencePromotionSummary }) -Force
 $evidenceTraceMapRows = @(New-EvidenceTraceMapRows -AnalysisJson $analysisJsonForReport)
 $analysisJsonForReport | Add-Member -NotePropertyName "evidence_trace_map" -NotePropertyValue @($evidenceTraceMapRows) -Force
 $classificationCorrectionRows = @(Get-ClassificationCorrectionRows -AnalysisJson $analysisJsonForReport)
@@ -11100,6 +11460,7 @@ try {
   Write-SimilarityDebug -AnalysisJson $analysisJsonForReport -Path $similarityDebugPath
   Write-NarrativeIntegrityDebug -AnalysisJson $analysisJsonForReport -Path $narrativeIntegrityDebugPath
   Write-ClusterContaminationDebug -AnalysisJson $analysisJsonForReport -Path $clusterContaminationDebugPath
+  Write-ContaminationControlDebug -AnalysisJson $analysisJsonForReport -Path $contaminationControlDebugPath
   Write-OrphanArticlesDebug -AnalysisJson $analysisJsonForReport -Path $orphanArticlesDebugPath
   Write-BoilerplateCleanupDebug -AnalysisJson $analysisJsonForReport -Path $boilerplateCleanupDebugPath
   Write-StoryEvidenceDebug -AnalysisJson $analysisJsonForReport -Path $storyEvidenceDebugPath
@@ -11200,8 +11561,10 @@ $finalReportState = New-FinalReportState `
   -ArticleDispositionRows @($articleDispositionRows) `
   -NarrativeCandidateRows @($narrativeCandidateRows) `
   -NarrativeValidationReconciliationRows @($narrativeValidationReconciliationRows)
+$finalReportState | Add-Member -NotePropertyName "final_narrative_state" -NotePropertyValue $finalNarrativeState -Force
 $analysisJsonForReport | Add-Member -NotePropertyName "final_report_state" -NotePropertyValue $finalReportState -Force
 $finalReportState | ConvertTo-Json -Depth 18 | Set-Content -LiteralPath $finalReportStatePath -Encoding UTF8
+$finalNarrativeState | ConvertTo-Json -Depth 18 | Set-Content -LiteralPath $finalNarrativeStatePath -Encoding UTF8
 $analysisJsonForReport | ConvertTo-Json -Depth 22 | Set-Content -LiteralPath $jsonPath -Encoding UTF8
 $reportQualityScore | ConvertTo-Json -Depth 10 | Set-Content -LiteralPath $reportQualityScorePath -Encoding UTF8
 Write-Host "Report quality score: $($reportQualityScore.overall_score)/100 ($($reportQualityScore.label))"
