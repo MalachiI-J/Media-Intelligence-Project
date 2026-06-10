@@ -1724,11 +1724,11 @@ function Get-ClassificationRuleDefinitions {
     [pscustomobject][ordered]@{ Category = "Immigration / Civil Rights"; Priority = 2; MinConfidence = 75.0; Pattern = "(?i)\b(ice|migrant|asylum|border|deport|deportation|detainee|immigration court|refugee|visa|detention|civil rights|medical neglect|abuse)\b"; Required = "(?i)\b(ice|migrant|asylum|border|deport|deportation|detainee|immigration court|refugee|visa|detention|civil rights)\b" },
     [pscustomobject][ordered]@{ Category = "Military Escalation"; Priority = 3; MinConfidence = 75.0; Pattern = "(?i)\b(war|strike|missile|drone|attack|troops?|killed|battlefield|ceasefire violation|hezbollah|iran|israel|ukraine|russia|military|air defense|invasion|airstrike|bombing|defense|irgc|idf)\b"; Required = "(?i)\b(war|strike|missile|drone|attack|troops?|killed|battlefield|ceasefire violation|hezbollah|iran|israel|ukraine|russia)\b" },
     [pscustomobject][ordered]@{ Category = "Diplomatic Negotiation"; Priority = 4; MinConfidence = 0.0; Pattern = "(?i)\b(ceasefire|talks?|negotiation|negotiations|mediator|envoy|treaty|peace deal|truce|agreement|summit|diplomacy|sanctions relief|deal)\b"; Required = "(?i)\b(ceasefire|talks?|negotiation|negotiations|mediator|envoy|treaty|peace deal|truce|agreement|summit)\b" },
-    [pscustomobject][ordered]@{ Category = "Energy / Oil Markets"; Priority = 5; MinConfidence = 0.0; Pattern = "(?i)\b(oil|gas|crude|opec|refinery|fuel|tanker|hormuz|energy prices?|drilling|wells|supply shock|supply disruption|shipping lane)\b"; Required = "(?i)\b(oil|gas|crude|opec|refinery|fuel|tanker|hormuz|energy prices?|drilling|wells|supply shock)\b" },
-    [pscustomobject][ordered]@{ Category = "Consumer Economy / Monetary Policy"; Priority = 6; MinConfidence = 0.0; Pattern = "(?i)\b(jobs report|payrolls|inflation|fed|federal reserve|beige book|rates|consumer spending|unemployment|wages|recession|central bank|retail|sales|prices|labor market|monetary policy)\b"; Required = "(?i)\b(jobs report|payrolls|inflation|fed|federal reserve|beige book|rates|consumer spending|unemployment|wages|recession)\b" },
-    [pscustomobject][ordered]@{ Category = "Domestic Political Transition"; Priority = 7; MinConfidence = 0.0; Pattern = "(?i)\b(election|campaign|president|congress|house|senate|primary|candidate|administration|party|governor|mayor|political transition|vote)\b"; Required = "(?i)\b(election|campaign|president|congress|house|senate|primary|candidate|administration|party|governor|mayor)\b" },
+    [pscustomobject][ordered]@{ Category = "Energy / Oil Markets"; Priority = 5; MinConfidence = 75.0; Pattern = "(?i)\b(oil|gas|crude|opec|refinery|fuel|tanker|hormuz|energy prices?|drilling|wells|supply shock|supply disruption|shipping lane|shipping|inflation|prices)\b"; Required = "(?i)\b(oil|gas|crude|opec|refinery|fuel|tanker|hormuz|energy prices?|drilling|wells|shipping lane|shipping|supply shock|supply disruption)\b" },
+    [pscustomobject][ordered]@{ Category = "Consumer Economy / Monetary Policy"; Priority = 4; MinConfidence = 75.0; Pattern = "(?i)\b(jobs report|payrolls|inflation|fed|federal reserve|beige book|rates|consumer spending|unemployment|wages|recession|central bank|retail|sales|prices|labor market|monetary policy)\b"; Required = "(?i)\b(jobs report|payrolls|inflation|fed|federal reserve|beige book|rates|consumer spending|unemployment|wages|recession)\b" },
+    [pscustomobject][ordered]@{ Category = "Election / Political Transition"; Priority = 7; MinConfidence = 75.0; Pattern = "(?i)\b(election|candidate|campaign|party|parliament|prime minister|president|voters|ballot|polls|congress|house|senate|primary|administration|governor|mayor|political transition|vote)\b"; Required = "(?i)\b(election|candidate|campaign|party|parliament|prime minister|president|voters|ballot|polls)\b" },
     [pscustomobject][ordered]@{ Category = "Epidemic Warning"; Priority = 8; MinConfidence = 0.0; Pattern = "(?i)\b(outbreak|infection|parasite|disease spread|quarantine|confirmed cases|health agency|biological threat)\b"; Required = "(?i)\b(outbreak|infection|parasite|disease spread|quarantine|confirmed cases|health agency|biological threat)\b" },
-    [pscustomobject][ordered]@{ Category = "Public Health"; Priority = 9; MinConfidence = 0.0; Pattern = "(?i)\b(virus|disease|infection|cdc|who\b|vaccine|outbreak|epidemic|quarantine|pathogen|cases|deaths|public health|parasite|livestock disease)\b"; Required = "(?i)\b(virus|disease|infection|cdc|who\b|vaccine|outbreak|epidemic|quarantine|pathogen|cases|deaths|public health|parasite|livestock disease)\b" },
+    [pscustomobject][ordered]@{ Category = "Public Health"; Priority = 9; MinConfidence = 75.0; Pattern = "(?i)\b(virus|disease|infection|cdc|who\b|vaccine|outbreak|epidemic|quarantine|pathogen|cases|deaths|public health|parasite|livestock disease)\b"; Required = "(?i)\b(virus|disease|infection|cdc|who\b|vaccine|outbreak|epidemic|quarantine|pathogen|cases|deaths|public health|parasite|livestock disease)\b" },
     [pscustomobject][ordered]@{ Category = "Civil Unrest / Human Rights"; Priority = 10; MinConfidence = 0.0; Pattern = "(?i)\b(protest|femicide|unrest|riot|mob|clashes|human rights|civil rights|abuse|violence against women|gender violence)\b"; Required = "(?i)\b(protest|femicide|unrest|riot|mob|clashes|human rights|civil rights|abuse)\b" },
     [pscustomobject][ordered]@{ Category = "Technology / AI Regulation"; Priority = 11; MinConfidence = 0.0; Pattern = "(?i)\b(ai\b|openai|artificial intelligence|model|ipo|chip|semiconductor|algorithm|cybersecurity|cyber|data center|tech regulation|anthropic|surveillance)\b"; Required = "(?i)\b(ai\b|openai|artificial intelligence|model|ipo|chip|semiconductor|algorithm|cybersecurity|data center|tech regulation)\b" }
   )
@@ -1782,10 +1782,10 @@ function ConvertTo-CanonicalNarrativeLane {
 function Get-NarrativeTierFromStrengthScore {
   param([double] $Score)
 
-  if ($Score -ge 85) { return "Major Narrative" }
-  if ($Score -ge 70) { return "Strong Supporting Narrative" }
-  if ($Score -ge 50) { return "Emerging Narrative" }
-  if ($Score -ge 30) { return "Watchlist" }
+  if ($Score -ge 90) { return "Major Narrative" }
+  if ($Score -ge 75) { return "Strong Supporting Narrative" }
+  if ($Score -ge 60) { return "Emerging Narrative" }
+  if ($Score -ge 40) { return "Watchlist" }
   return "Orphan / Reject"
 }
 
@@ -1869,16 +1869,23 @@ function Get-NarrativeStrengthProfile {
 
   if ($SourceCount -le 1) { $score -= 25.0 }
   if ($EvidenceStrength -match "(?i)^Weak$") { $score -= 20.0 }
-  if ($MetadataOnlyCount -gt 0 -and $ArticleCount -gt 0) { $score -= [Math]::Min(15.0, ([double]$MetadataOnlyCount / [double]$ArticleCount) * 15.0) }
+  if ($MetadataOnlyCount -gt 0 -and $ArticleCount -gt 0) { $score -= [Math]::Min(10.0, ([double]$MetadataOnlyCount / [double]$ArticleCount) * 10.0) }
   if ($HasClassificationLeakage) { $score -= 20.0 }
-  if ($ContaminationRate -gt 25) { $score -= 15.0 }
+  if ($ContaminationRate -gt 20) { $score -= 15.0 }
   if (-not $TitleValidationPassed) { $score -= 10.0 }
+
+  $weakSingleSourceCapApplied = $false
+  if ($ArticleCount -le 1 -and $SourceCount -le 1 -and $EvidenceStrength -match "(?i)^Weak$") {
+    $score = [Math]::Min($score, 59.0)
+    $weakSingleSourceCapApplied = $true
+  }
 
   $score = [Math]::Round([Math]::Max(0.0, [Math]::Min(100.0, $score)), 1)
   $tier = Get-NarrativeTierFromStrengthScore -Score $score
   $narrativeLane = Get-NarrativeLaneFromTier -Tier $tier
   $reason = "articles=$ArticleCount; sources=$SourceCount; source_groups=$SourceGroupCount; evidence=$EvidenceStrength; contamination=$([Math]::Round($ContaminationRate, 1))%; shared_signal=$HasSharedSignal; metadata_only=$MetadataOnlyCount"
   if ($MetadataOnlyCount -gt 0) { $reason += "; metadata-only evidence penalty" }
+  if ($weakSingleSourceCapApplied) { $reason += "; weak single-source cap applied" }
   if ($HasClassificationLeakage) { $reason += "; classification leakage penalty" }
   if (-not $TitleValidationPassed) { $reason += "; title validation warning" }
 
@@ -1896,11 +1903,17 @@ function Get-ClassificationRequiredTerms {
   switch (Get-NormalizedClassificationLabel -Category $Category) {
     "public health" { return @("virus", "disease", "infection", "cdc", "who", "vaccine", "outbreak", "epidemic", "quarantine", "pathogen", "cases", "deaths", "public health", "parasite", "livestock disease") }
     "epidemic warning" { return @("outbreak", "infection", "parasite", "disease spread", "quarantine", "confirmed cases", "health agency", "biological threat") }
-    "energy / oil markets" { return @("oil", "gas", "crude", "opec", "refinery", "tanker", "hormuz", "energy prices", "fuel", "drilling", "wells", "supply shock") }
+    "energy / oil markets" { return @("oil", "gas", "crude", "opec", "refinery", "tanker", "hormuz", "energy prices", "fuel", "drilling", "wells", "shipping", "supply shock", "supply disruption") }
     "technology / ai regulation" { return @("ai", "openai", "artificial intelligence", "model", "ipo", "chip", "semiconductor", "algorithm", "cybersecurity", "data center", "tech regulation") }
-    "military escalation" { return @("war", "strike", "missile", "drone", "attack", "troops", "killed", "battlefield", "ceasefire violation", "hezbollah", "iran", "israel", "ukraine", "russia") }
-    "legal / judicial conflict" { return @("court", "judge", "lawsuit", "doj", "supreme court", "indictment", "ruling", "investigation", "legal challenge", "prosecutor", "appeal", "trial", "charges", "attorney general") }
+    "military escalation" { return @("war", "strike", "missile", "drone", "attack", "troops", "military", "battle", "battlefield", "ceasefire", "hezbollah", "iran", "israel", "ukraine", "russia", "nato", "defense") }
+    "legal / judicial conflict" { return @("court", "trial", "jury", "judge", "verdict", "conviction", "charges", "prosecutor", "lawsuit", "appeal", "ruling", "doj", "supreme court", "indictment", "legal challenge") }
     "judicial/political conflict" { return @("court", "judge", "lawsuit", "doj", "supreme court", "indictment", "ruling", "investigation", "legal challenge", "prosecutor", "election", "congress", "parliament", "government") }
+    "election / political transition" { return @("election", "candidate", "campaign", "party", "parliament", "prime minister", "president", "voters", "ballot", "polls") }
+    "domestic political transition" { return @("election", "candidate", "campaign", "party", "parliament", "prime minister", "president", "voters", "ballot", "polls") }
+    "diplomatic negotiation" { return @("talks", "negotiation", "negotiations", "ceasefire", "mediator", "envoy", "treaty", "agreement", "deal", "sanctions relief", "memorandum", "summit") }
+    "consumer economy / monetary policy" { return @("jobs report", "payrolls", "inflation", "fed", "federal reserve", "beige book", "rates", "consumer spending", "unemployment", "wages", "recession", "retail", "prices") }
+    "immigration / civil rights" { return @("ice", "migrant", "asylum", "border", "deportation", "deport", "detainee", "immigration court", "refugee", "visa", "detention", "civil rights") }
+    "civil unrest / human rights" { return @("protest", "unrest", "riot", "clashes", "human rights", "civil rights", "abuse", "detainees", "humanitarian") }
     default { return @() }
   }
 }
@@ -1936,7 +1949,7 @@ function Get-NormalizedClassificationLabel {
   if ($text -match "public health|health|virus|disease|infection|cdc|who|vaccine|quarantine|pathogen") { return "public health" }
   if ($text -match "energy|oil|gas|market volatility|hormuz|crude") { return "energy / oil markets" }
   if ($text -match "consumer|retail|inflation|monetary|fed|beige book") { return "consumer economy / monetary policy" }
-  if ($text -match "political transition|election|domestic political") { return "domestic political transition" }
+  if ($text -match "political transition|election|domestic political") { return "election / political transition" }
   if ($text -match "military|regional conflict|security escalation|escalation") { return "military escalation" }
   if ($text -match "legal|judicial|court|lawsuit") { return "legal / judicial conflict" }
   if ($text -match "diplomacy|diplomatic|negotiation|sanctions") { return "diplomatic negotiation" }
@@ -8654,7 +8667,11 @@ function Get-ArticleDispositionRows {
   }
 
   $validatedMap = @{}
-  foreach ($story in @(Get-ObjectValue -Object $AnalysisJson -Name "validated_stories")) {
+  $topEvidenceStories = @((Get-ObjectValue -Object $AnalysisJson -Name "top_story_narratives") | Where-Object { $null -ne $_ })
+  if ($topEvidenceStories.Count -eq 0) {
+    $topEvidenceStories = @((Get-ObjectValue -Object $AnalysisJson -Name "top_stories") | Where-Object { $null -ne $_ })
+  }
+  foreach ($story in @($topEvidenceStories)) {
     $storyName = Get-NarrativeTitle -Narrative $story
     foreach ($support in @(Get-ObjectValue -Object $story -Name "supporting_articles")) {
       $key = Get-NormalizedRecordTitleKey -Title (Get-RecordDisplayTitle -Record $support)
@@ -9202,7 +9219,7 @@ function Get-EvidenceUtilizationRows {
     $narrativeLane = ConvertTo-CanonicalNarrativeLane $lane
     $articleLane = Get-ArticleLaneFromFinalLane -Lane $lane -Decision $decision
     $supportingEvidenceAttachment = $null
-    if ($lane -in @("Emerging Signal", "Near-Miss", "Orphan Monitoring")) {
+    if ($lane -in @("Emerging Signal", "Near-Miss", "Orphan Monitoring", "Rejected")) {
       $supportingEvidenceAttachment = Get-SupportingEvidenceRescueAttachment -AnalysisJson $AnalysisJson -CandidateNarrative $candidateNarrative -SharedEntities $sharedEntities -SharedCountries $sharedCountries -Row $row
       if ($null -ne $supportingEvidenceAttachment) {
         $lane = "Supporting Evidence"
@@ -9328,6 +9345,7 @@ function New-LaneConsistencyCheck {
     $finalNarrativeState = Get-ObjectValue -Object $finalReportState -Name "final_narrative_state"
     if ($null -eq $finalNarrativeState) { $finalNarrativeState = $finalReportState }
   }
+  $hasFinalNarrativeState = ($null -ne $finalNarrativeState)
   $allowedNarrativeLanes = @(Get-AllowedNarrativeLanes)
   $summary = Get-ObjectValue -Object $AnalysisJson -Name "narrative_integrity"
   if ($null -eq $summary) { $summary = Get-NarrativeIntegritySummary -AnalysisJson $AnalysisJson }
@@ -9346,16 +9364,16 @@ function New-LaneConsistencyCheck {
   $supportingStateRows = @((Get-ObjectValue -Object $finalNarrativeState -Name "supporting_narratives") | Where-Object { $null -ne $_ })
   $emergingStateRows = @((Get-ObjectValue -Object $finalNarrativeState -Name "emerging_signals") | Where-Object { $null -ne $_ })
   $topStoryCount = $topStoryStateRows.Count
-  if ($topStoryCount -eq 0) { $topStoryCount = @(Get-ObjectValue -Object $AnalysisJson -Name "top_story_narratives").Count }
-  if ($topStoryCount -eq 0) { $topStoryCount = @(Get-ObjectValue -Object $AnalysisJson -Name "top_stories").Count }
+  if (-not $hasFinalNarrativeState -and $topStoryCount -eq 0) { $topStoryCount = @(Get-ObjectValue -Object $AnalysisJson -Name "top_story_narratives").Count }
+  if (-not $hasFinalNarrativeState -and $topStoryCount -eq 0) { $topStoryCount = @(Get-ObjectValue -Object $AnalysisJson -Name "top_stories").Count }
   $otherNotableCount = $supportingStateRows.Count
-  if ($otherNotableCount -eq 0) { $otherNotableCount = @(Get-ObjectValue -Object $AnalysisJson -Name "other_notable_developments").Count }
+  if (-not $hasFinalNarrativeState -and $otherNotableCount -eq 0) { $otherNotableCount = @(Get-ObjectValue -Object $AnalysisJson -Name "other_notable_developments").Count }
   $emergingSignalCount = $emergingStateRows.Count
-  if ($emergingSignalCount -eq 0) { $emergingSignalCount = @(Get-ObjectValue -Object $summary -Name "emerging_signals").Count }
+  if (-not $hasFinalNarrativeState -and $emergingSignalCount -eq 0) { $emergingSignalCount = @(Get-ObjectValue -Object $summary -Name "emerging_signals").Count }
   $integrityStoryRows = @((Get-ObjectValue -Object $summary -Name "story_rows") | Where-Object { $null -ne $_ })
   $rawIntegrityTopStoryCount = @($integrityStoryRows | Where-Object { [bool](Get-ObjectValue -Object $_ -Name "is_top_story") -and [bool](Get-ObjectValue -Object $_ -Name "validated") }).Count
   $integrityTopStoryCount = $rawIntegrityTopStoryCount
-  if ($topStoryStateRows.Count -gt 0) {
+  if ($hasFinalNarrativeState) {
     $integrityTopStoryCount = $topStoryCount
   }
   elseif ($integrityStoryRows.Count -eq 0) {
@@ -9375,19 +9393,28 @@ function New-LaneConsistencyCheck {
   $reconciliationNearMiss = @($NarrativeValidationReconciliationRows | Where-Object { (Normalize-NarrativeLane ([string](Get-ObjectValue -Object $_ -Name "final_validation_lane"))) -eq "Near-Miss" }).Count
   $reconciliationRejected = @($NarrativeValidationReconciliationRows | Where-Object { (Normalize-NarrativeLane ([string](Get-ObjectValue -Object $_ -Name "final_validation_lane"))) -eq "Rejected" }).Count
 
-  if ($topStoryCount -gt 0) {
+  if ($hasFinalNarrativeState) {
+    $dashboardTop = $topStoryCount
+  }
+  elseif ($topStoryCount -gt 0) {
     $dashboardTop = $topStoryCount
   }
   elseif ($dashboardTop -le 0) {
     $dashboardTop = if ($reconciliationTop -gt 0) { $reconciliationTop } else { $topStoryCount }
   }
-  if ($otherNotableCount -gt 0) {
+  if ($hasFinalNarrativeState) {
+    $dashboardOther = $otherNotableCount
+  }
+  elseif ($otherNotableCount -gt 0) {
     $dashboardOther = $otherNotableCount
   }
   elseif ($dashboardOther -le 0) {
     $dashboardOther = if ($reconciliationOther -gt 0) { $reconciliationOther } else { $otherNotableCount }
   }
-  if ($emergingSignalCount -gt 0) {
+  if ($hasFinalNarrativeState) {
+    $dashboardEmerging = $emergingSignalCount
+  }
+  elseif ($emergingSignalCount -gt 0) {
     $dashboardEmerging = $emergingSignalCount
   }
   elseif ($dashboardEmerging -le 0) {
@@ -9396,7 +9423,7 @@ function New-LaneConsistencyCheck {
 
   $rowTopArticles = @($EvidenceUtilizationRows | Where-Object { [string](Get-ObjectValue -Object $_ -Name "narrative_lane") -eq "Top Story" -or (Normalize-NarrativeLane ([string](Get-ObjectValue -Object $_ -Name "final_lane"))) -eq "Top Story" }).Count
   $rowTopArticleNarratives = @($EvidenceUtilizationRows | Where-Object { [string](Get-ObjectValue -Object $_ -Name "narrative_lane") -eq "Top Story" -or (Normalize-NarrativeLane ([string](Get-ObjectValue -Object $_ -Name "final_lane"))) -eq "Top Story" } | ForEach-Object { $id = [string](Get-ObjectValue -Object $_ -Name "candidate_story_id"); if (-not $id) { $id = [string](Get-ObjectValue -Object $_ -Name "candidate_narrative") }; $id } | Where-Object { $_ } | Select-Object -Unique).Count
-  $rowTop = if ($topStoryCount -gt 0) { $topStoryCount } elseif ($integrityTopStoryCount -gt 0) { $integrityTopStoryCount } else { $rowTopArticleNarratives }
+  $rowTop = if ($hasFinalNarrativeState) { $topStoryCount } elseif ($topStoryCount -gt 0) { $topStoryCount } elseif ($integrityTopStoryCount -gt 0) { $integrityTopStoryCount } else { $rowTopArticleNarratives }
   $rowOther = @($EvidenceUtilizationRows | Where-Object { (Normalize-NarrativeLane ([string](Get-ObjectValue -Object $_ -Name "final_lane"))) -eq "Other Notable Development" }).Count
   $rowEmerging = @($EvidenceUtilizationRows | Where-Object { (Normalize-NarrativeLane ([string](Get-ObjectValue -Object $_ -Name "final_lane"))) -eq "Emerging Signal" }).Count
   $rowNearMiss = @($EvidenceUtilizationRows | Where-Object { (Normalize-NarrativeLane ([string](Get-ObjectValue -Object $_ -Name "final_lane"))) -eq "Near-Miss" }).Count
@@ -10147,7 +10174,8 @@ function Invoke-NarrativeValidationReconciliation {
     $classificationLeakageAfter = @(
       foreach ($record in @($validRecords)) {
         $resolvedClassification = Resolve-ClassificationConfidence -Record $record
-        if ([bool](Get-ObjectValue -Object $resolvedClassification -Name "leakage_detected")) { $record }
+        $actionTaken = [string](Get-ObjectValue -Object $resolvedClassification -Name "action_taken")
+        if ([bool](Get-ObjectValue -Object $resolvedClassification -Name "leakage_detected") -and $actionTaken -notmatch "(?i)corrected|low-confidence|excluded|downgraded") { $record }
       }
     ).Count -gt 0
     $strengthProfile = Get-NarrativeStrengthProfile `
