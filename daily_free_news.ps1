@@ -3596,6 +3596,7 @@ function Set-NarrativeIntegrityFields {
 
     $cleanTopicRows = @(
       foreach ($topicRow in @(Get-ObjectValue -Object $AnalysisJson -Name "topic_intelligence")) {
+        if ($null -eq $topicRow) { continue }
         $topic = [string](Get-ObjectValue -Object $topicRow -Name "topic")
         $cleanEntities = @(
           foreach ($entity in @(Get-ObjectValue -Object $topicRow -Name "key_entities")) {
@@ -3676,11 +3677,18 @@ function Set-NarrativeIntegrityFields {
   $AnalysisJson | Add-Member -NotePropertyName "top_story_count" -NotePropertyValue (@(Get-ObjectValue -Object $AnalysisJson -Name "top_story_narratives").Count) -Force
   $AnalysisJson | Add-Member -NotePropertyName "other_notable_count" -NotePropertyValue (@(Get-ObjectValue -Object $AnalysisJson -Name "other_notable_developments").Count) -Force
 
-  $summary | Add-Member -NotePropertyName "validated_story_count" -NotePropertyValue (@($validatedStories).Count) -Force
-  $summary | Add-Member -NotePropertyName "rejected_story_count" -NotePropertyValue (@($rejectedStories).Count) -Force
+  $refreshedSummary = Get-NarrativeIntegritySummary -AnalysisJson $AnalysisJson
+  $refreshedEmergingSignals = @((Get-ObjectValue -Object $refreshedSummary -Name "emerging_signals") | Where-Object { $null -ne $_ })
+  if ($refreshedEmergingSignals.Count -eq 0) {
+    $refreshedEmergingSignals = @((Get-ObjectValue -Object $summary -Name "emerging_signals") | Where-Object { $null -ne $_ })
+  }
+  $AnalysisJson | Add-Member -NotePropertyName "emerging_signals" -NotePropertyValue @($refreshedEmergingSignals) -Force
 
-  $AnalysisJson | Add-Member -NotePropertyName "narrative_integrity" -NotePropertyValue $summary -Force
-  return $summary
+  $refreshedSummary | Add-Member -NotePropertyName "validated_story_count" -NotePropertyValue (@($validatedStories).Count) -Force
+  $refreshedSummary | Add-Member -NotePropertyName "rejected_story_count" -NotePropertyValue (@($rejectedStories).Count) -Force
+
+  $AnalysisJson | Add-Member -NotePropertyName "narrative_integrity" -NotePropertyValue $refreshedSummary -Force
+  return $refreshedSummary
 }
 
 function ConvertTo-MarkdownCell {
