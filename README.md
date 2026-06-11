@@ -1,4 +1,4 @@
-# Media Intelligence Project
+﻿# Media Intelligence Project
 
 ## 90-Day Media Behavior Observer
 ```
@@ -70,7 +70,7 @@ The Python regression test checks the pre-AI quality layer against a small fixtu
 
 ## Evidence Trace Map
 
-Daily reports now include a programmatic **Evidence Trace Map** between the AI-written framing section and the historical behavior section. It links report claims back to retained evidence:
+Daily reports now include a programmatic **Evidence Trace Map** inside **Coverage Gaps & Evidence Confidence**. It links report claims back to retained evidence:
 
 - key developments -> validated supporting article
 - source-group framing -> represented outlet/source-group evidence
@@ -80,7 +80,7 @@ When `-KeepDebugFiles` is enabled, inspect `evidence_trace_map_debug_YYYY-MM-DD.
 
 ## Daily Change Comparison
 
-Daily reports now include a programmatic **What Changed Since Yesterday** subsection inside the historical behavior section when a prior archive is available. It compares today's retained narratives against the previous archived report and highlights:
+Daily reports now include a standalone **What Changed Since Yesterday** section near the top of the brief when a prior archive is available. It compares today's retained narratives against the previous archived report and highlights:
 
 - new or newly promoted narratives
 - continuing narratives
