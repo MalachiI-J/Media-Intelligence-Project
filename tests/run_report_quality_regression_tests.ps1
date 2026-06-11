@@ -1,4 +1,4 @@
-﻿[CmdletBinding()]
+[CmdletBinding()]
 param()
 
 $ErrorActionPreference = "Stop"
@@ -218,18 +218,19 @@ Balanced summary text.
 "@
 $normalizedAi = Normalize-IntelligenceBriefSectionHeadings -Text $misnumberedAi
 $normalizedAi = Remove-GeneratedAppendixSection -Text $normalizedAi
-Assert-Matches -Text $normalizedAi -Pattern "(?im)^#\s*3\.\s*Cross-Source Framing & Narrative Analysis\b" -Message "Misnumbered cross-source heading was not normalized."
+Assert-Matches -Text $normalizedAi -Pattern "(?im)^#\s*5\.\s*Cross-Source Framing & Narrative Analysis\b" -Message "Misnumbered cross-source heading was not normalized."
 Assert-True -Condition (-not (Test-AnalysisBodyIncomplete -Text $normalizedAi)) -Message "Normalized AI output was still treated as incomplete."
 Assert-True -Condition (-not (Test-PromptInstructionLeak -Text $normalizedAi)) -Message "Normalized AI output was incorrectly treated as a prompt leak."
 
+$dailyChangeMarkdown = New-DailyChangeMarkdown -DailyChange (Get-ObjectValue -Object $analysis -Name "daily_change_comparison")
 $tables = New-ProgrammaticTablesMarkdown -AnalysisJson $analysis
-Assert-Matches -Text $tables -Pattern "(?im)^##\s*What Changed Since Yesterday\b" -Message "What Changed Since Yesterday subsection missing from programmatic tables."
-Assert-Matches -Text $tables -Pattern "(?im)^###\s*Key Changes\b" -Message "Daily change comparison key-change summary missing."
-Assert-Matches -Text $tables -Pattern "Iran Diplomacy and Gulf Energy Risk" -Message "Daily change comparison did not include the fixture narrative."
-Assert-Matches -Text $tables -Pattern "(?im)^#\s*6\.\s*Coverage Density and Source Comparison\b" -Message "Coverage Density section missing from programmatic tables."
-Assert-Matches -Text $tables -Pattern "(?im)^#\s*7\.\s*Topic and Entity Intelligence\b" -Message "Topic and Entity Intelligence section missing from programmatic tables."
+Assert-Matches -Text $dailyChangeMarkdown -Pattern "(?im)^#\s*4\.\s*What Changed Since Yesterday\b" -Message "What Changed Since Yesterday section missing from daily change markdown."
+Assert-Matches -Text $dailyChangeMarkdown -Pattern "(?im)^###\s*Key Changes\b" -Message "Daily change comparison key-change summary missing."
+Assert-Matches -Text $dailyChangeMarkdown -Pattern "Iran Diplomacy and Gulf Energy Risk" -Message "Daily change comparison did not include the fixture narrative."
+Assert-Matches -Text $tables -Pattern "(?im)^#\s*7\.\s*Coverage Gaps & Evidence Confidence\b" -Message "Coverage/evidence section missing from programmatic tables."
+Assert-Matches -Text $tables -Pattern "(?im)^#\s*8\.\s*Topic and Entity Intelligence\b" -Message "Topic and Entity Intelligence section missing from programmatic tables."
 Assert-Matches -Text $tables -Pattern "Iran Nuclear Diplomacy" -Message "Topic Intelligence did not include the validated fixture topic."
-Assert-Matches -Text $tables -Pattern "(?im)^#\s*Evidence Trace Map\b" -Message "Evidence Trace Map section missing from programmatic tables."
+Assert-Matches -Text $tables -Pattern "(?im)^##\s*Evidence Trace Map\b" -Message "Evidence Trace Map subsection missing from programmatic tables."
 Assert-Matches -Text $tables -Pattern "Key development" -Message "Evidence Trace Map did not include key-development trace rows."
 Assert-Matches -Text $tables -Pattern "Source-group framing" -Message "Evidence Trace Map did not include source-group framing trace rows."
 Assert-Matches -Text $tables -Pattern "Why it matters" -Message "Evidence Trace Map did not include why-it-matters trace rows."
@@ -242,7 +243,7 @@ Write-EvidenceTraceMapDebug -Rows @($traceRows) -Path $traceDebugPath
 $traceDebugRows = @(Import-Csv -LiteralPath $traceDebugPath)
 Remove-Item -LiteralPath $traceDebugPath -Force -ErrorAction SilentlyContinue
 Assert-True -Condition ($traceDebugRows.Count -gt 0) -Message "Evidence Trace Map debug CSV was empty."
-Assert-Matches -Text ([string]$traceDebugRows[0].PSObject.Properties.Name) -Pattern "report_claim" -Message "Evidence Trace Map debug CSV did not include report_claim column."
+Assert-True -Condition (@($traceDebugRows[0] | Get-Member -MemberType NoteProperty | Select-Object -ExpandProperty Name) -contains "report_claim") -Message "Evidence Trace Map debug CSV did not include report_claim column."
 
 $lifecycleArchive = Join-Path -Path ([System.IO.Path]::GetTempPath()) -ChildPath ("media_intelligence_lifecycle_" + [guid]::NewGuid().ToString("N"))
 function Write-LifecycleArchiveJson {
@@ -387,16 +388,16 @@ $rejectedStoryValidationAnalysis = [pscustomobject][ordered]@{
 }
 $appendixOnlyValidation = Test-FinalNarrativeIntegrity `
   -AnalysisJson $rejectedStoryValidationAnalysis `
-  -FinalMarkdown "# 1. Executive Summary`nValidated summary text explains the retained report body without mentioning rejected narrative labels. It contains enough detail to pass the length guard and focuses on active evidence only.`n`n# 2. Top Story Today`nStory 1: Active validated story. The body contains enough evidence-focused text to pass the length guard without using rejected narrative labels or unsupported appendix metadata.`n`n# 9. Appendix`n`n## Jobs report`n`n- Why Included: Consumer spending and retail outlook."
+  -FinalMarkdown "# 1. Executive Summary`nValidated summary text explains the retained report body without mentioning rejected narrative labels. It contains enough detail to pass the length guard and focuses on active evidence only.`n`n# 2. Top Story Today`nStory 1: Active validated story. The body contains enough evidence-focused text to pass the length guard without using rejected narrative labels or unsupported appendix metadata.`n`n# 10. Appendix`n`n## Jobs report`n`n- Why Included: Consumer spending and retail outlook."
 Assert-True -Condition ([bool]$appendixOnlyValidation.passed) -Message "Appendix metadata caused a false rejected-story validation failure."
 
 $bodyRejectedValidation = Test-FinalNarrativeIntegrity `
   -AnalysisJson $rejectedStoryValidationAnalysis `
-  -FinalMarkdown "# 1. Executive Summary`nConsumer spending and retail outlook returned as an active story. The rest of this sentence pads the section so the failure comes from rejected-story validation rather than section length validation.`n`n# 2. Top Story Today`nStory 1: Active validated story. The body contains enough evidence-focused text to pass the length guard without relying on appendix metadata or short-section behavior.`n`n# 9. Appendix`n"
+  -FinalMarkdown "# 1. Executive Summary`nConsumer spending and retail outlook returned as an active story. The rest of this sentence pads the section so the failure comes from rejected-story validation rather than section length validation.`n`n# 2. Top Story Today`nStory 1: Active validated story. The body contains enough evidence-focused text to pass the length guard without relying on appendix metadata or short-section behavior.`n`n# 10. Appendix`n"
 Assert-True -Condition (-not [bool]$bodyRejectedValidation.passed) -Message "Rejected story in report body did not fail validation."
 $historicalNotRetainedValidation = Test-FinalNarrativeIntegrity `
   -AnalysisJson $rejectedStoryValidationAnalysis `
-  -FinalMarkdown "# 1. Executive Summary`nValidated summary text explains the retained report body without promoting rejected narrative labels. It contains enough detail to pass the length guard and focuses on active evidence only.`n`n# 2. Top Story Today`nStory 1: Active validated story. The body contains enough evidence-focused text to pass the length guard without using rejected narrative labels as active stories.`n`n# 4. Historical Source Behavior Comparison`n`n## What Changed Since Yesterday`n`n- Declining / not retained narratives: Consumer spending and retail outlook`n`n| Status | Narrative | Note |`n| --- | --- | --- |`n| Fading / not retained | Consumer spending and retail outlook | Present in the prior archive but not retained as a validated or emerging narrative today. |`n`n# 9. Appendix`n"
+  -FinalMarkdown "# 1. Executive Summary`nValidated summary text explains the retained report body without promoting rejected narrative labels. It contains enough detail to pass the length guard and focuses on active evidence only.`n`n# 2. Top Story Today`nStory 1: Active validated story. The body contains enough evidence-focused text to pass the length guard without using rejected narrative labels as active stories.`n`n# 4. What Changed Since Yesterday`n`n- Declining / not retained narratives: Consumer spending and retail outlook`n`n| Status | Narrative | Note |`n| --- | --- | --- |`n| Fading / not retained | Consumer spending and retail outlook | Present in the prior archive but not retained as a validated or emerging narrative today. |`n`n# 10. Appendix`n"
 Assert-True -Condition ([bool]$historicalNotRetainedValidation.passed) -Message "Historical not-retained narrative mention caused a false rejected-story validation failure."
 
 $fedMisclassified = [pscustomobject][ordered]@{
@@ -789,6 +790,11 @@ $promotionAnalysis = [pscustomobject][ordered]@{
 }
 $promotionCheck = New-CandidatePromotionConsistencyCheck -AnalysisJson $promotionAnalysis -FinalMarkdown $emergingMarkdown
 Assert-True -Condition ([bool](Get-ObjectValue -Object $promotionCheck -Name "validation_passed")) -Message "Visible promoted emerging signal failed promotion consistency check."
+$secondaryMarkdown = New-SecondaryDevelopmentsMarkdown -AnalysisJson $promotionAnalysis -ArticleDispositionRows @()
+Assert-Matches -Text $secondaryMarkdown -Pattern "(?im)^#\s*3\.\s*Secondary Developments Worth Monitoring\b" -Message "Secondary developments section was not generated."
+Assert-Matches -Text $secondaryMarkdown -Pattern "Consumer Economy / Monetary Policy" -Message "Promoted emerging candidate was missing from Secondary Developments."
+$promotionCheckSecondary = New-CandidatePromotionConsistencyCheck -AnalysisJson $promotionAnalysis -FinalMarkdown $secondaryMarkdown
+Assert-True -Condition ([bool](Get-ObjectValue -Object $promotionCheckSecondary -Name "validation_passed")) -Message "Secondary Developments promoted emerging signal failed promotion consistency check."
 
 $correctionAnalysis = [pscustomobject][ordered]@{ ai_ready_records = @($wisconsinJudge, $lebanonAttack) }
 $correctionRows = @(Get-ClassificationCorrectionRows -AnalysisJson $correctionAnalysis)
@@ -1035,5 +1041,49 @@ Assert-True -Condition (@((Get-ObjectValue -Object $assemblyValidationAnalysis -
 $materializedAssemblyStory = @((Get-ObjectValue -Object $assemblyValidationAnalysis -Name "top_story_narratives") | Where-Object { $null -ne $_ } | Select-Object -First 1)[0]
 Assert-True -Condition ([int](Get-ObjectValue -Object $materializedAssemblyStory -Name "validated_records_count") -ge 3) -Message "Materialized assembly story lost validated article evidence."
 Assert-True -Condition (-not [string](Get-ObjectValue -Object $assemblyReconciliationRows[0] -Name "validation_reject_reason")) -Message "Validated strong candidate retained a rejection reason."
+
+
+$classificationAuthorityTitle = "Netanyahu coalition faces election pressure"
+$classificationAuthoritySource = "AP News"
+$classificationAuthorityRecord = [pscustomobject][ordered]@{ title = $classificationAuthorityTitle; source = $classificationAuthoritySource; url = "" }
+$classificationAuthorityId = Get-ArticleAuthorityId -Record $classificationAuthorityRecord -Title $classificationAuthorityTitle -Source $classificationAuthoritySource
+$classificationAuthorityRows = @(
+  [pscustomobject][ordered]@{
+    article_id = $classificationAuthorityId
+    title = $classificationAuthorityTitle
+    source = $classificationAuthoritySource
+    final_category = "Election / Political Transition"
+    category_gate_passed = $true
+    category_leakage_fixed = $true
+  }
+)
+$classificationDispositionRows = @(
+  [pscustomobject][ordered]@{
+    title = $classificationAuthorityTitle
+    source = $classificationAuthoritySource
+    url = ""
+    category = "Public Health / Epidemic Warning"
+    article_category = "Public Health / Epidemic Warning"
+    final_category = ""
+  }
+)
+$classificationConsistencyRows = @(New-ClassificationConsistencyRows -FinalArticleClassificationRows $classificationAuthorityRows -ArticleDispositionRows $classificationDispositionRows)
+Assert-True -Condition ($classificationConsistencyRows.Count -eq 1) -Message "Classification consistency audit did not return the authority row."
+Assert-True -Condition ([bool](Get-ObjectValue -Object $classificationConsistencyRows[0] -Name "Authority Applied")) -Message "Stale downstream category was not marked as overridden by final authority."
+Assert-Matches -Text ([string](Get-ObjectValue -Object $classificationConsistencyRows[0] -Name "Downstream Category")) -Pattern "Public Health" -Message "Classification audit did not expose the stale downstream category."
+Assert-Matches -Text ([string](Get-ObjectValue -Object $classificationConsistencyRows[0] -Name "Report Category")) -Pattern "Election / Political Transition" -Message "Report category did not obey final article classification authority."
+$classificationConsistencyCheck = New-ClassificationConsistencyCheck -FinalArticleClassificationRows $classificationAuthorityRows -ConsistencyRows $classificationConsistencyRows
+Assert-True -Condition ([int](Get-ObjectValue -Object $classificationConsistencyCheck -Name "contradictions") -eq 0) -Message "Corrected downstream category drift should not count as an active contradiction."
+
+$duplicateAuthorityRows = @($classificationAuthorityRows + [pscustomobject][ordered]@{
+    article_id = $classificationAuthorityId
+    title = $classificationAuthorityTitle
+    source = $classificationAuthoritySource
+    final_category = "Public Health / Epidemic Warning"
+    category_gate_passed = $true
+    category_leakage_fixed = $false
+  })
+$duplicateConsistencyCheck = New-ClassificationConsistencyCheck -FinalArticleClassificationRows $duplicateAuthorityRows -ConsistencyRows $classificationConsistencyRows
+Assert-True -Condition ([int](Get-ObjectValue -Object $duplicateConsistencyCheck -Name "contradictions") -gt 0) -Message "Duplicate final categories for the same article should still fail classification consistency."
 
 Write-Host "PowerShell report quality regressions passed."
