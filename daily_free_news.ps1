@@ -8547,51 +8547,127 @@ function New-FallbackExecutiveSummaryMarkdown {
 
   $stories = @(Get-ObjectValue -Object $AnalysisJson -Name "validated_stories")
   if ($stories.Count -eq 0) { $stories = @(Get-ObjectValue -Object $AnalysisJson -Name "top_story_narratives") }
+  $otherStories = @((Get-ObjectValue -Object $AnalysisJson -Name "other_notable_developments") | Where-Object { $null -ne $_ })
   $summary = Get-ObjectValue -Object $AnalysisJson -Name "narrative_integrity"
-  $rejectedCount = [int](Get-ObjectNumber -Object $summary -Names @("rejected_story_count", "stories_rejected"))
+  $signals = @()
+  if ($summary) { $signals = @((Get-ObjectValue -Object $summary -Name "emerging_signals") | Where-Object { $null -ne $_ }) }
 
-  if ($stories.Count -eq 0) {
-    return "The pre-AI quality layer did not validate enough source evidence to support a full executive summary. The report should be treated as incomplete until additional full-text or high-confidence metadata records are available."
-  }
+  $items = New-Object System.Collections.Generic.List[object]
+  $seen = @{}
+  foreach ($story in @($stories | Select-Object -First 7)) {
+    $title = Get-NarrativeTitle -Narrative $story
+    if ([string]::IsNullOrWhiteSpace($title)) { continue }
+    $key = Get-NormalizedRecordTitleKey -Title $title
+    if ($key -and $seen.ContainsKey($key)) { continue }
+    if ($key) { $seen[$key] = $true }
 
-  $primary = $stories[0]
-  $title = Get-NarrativeTitle -Narrative $primary
-  $importance = [string](Get-ObjectValue -Object $primary -Name "importance")
-  if (-not $importance) { $importance = "High" }
-  $confidence = [string](Get-ObjectValue -Object $primary -Name "cluster_confidence")
-  if (-not $confidence) { $confidence = [string](Get-ObjectValue -Object $primary -Name "confidence") }
-  if (-not $confidence) { $confidence = "Moderate" }
-  $momentum = [string](Get-ObjectValue -Object $primary -Name "momentum")
-  if (-not $momentum) { $momentum = "Stable" }
-  $recordCount = [int](Get-ObjectNumber -Object $primary -Names @("validated_records_count", "record_count", "records_count"))
-  $sourceCount = [int](Get-ObjectNumber -Object $primary -Names @("source_count", "source_group_count"))
-  $sources = Get-NarrativeCoveredByText -Narrative $primary
-  $why = [string](Get-ObjectValue -Object $primary -Name "why_this_matters")
-  if (-not $why) {
-    $why = "The story matters because it is the only narrative with enough validated evidence to anchor the daily brief after filtering removed weak or mismatched records."
-  }
-  $facts = @(@(
-    foreach ($fact in @(Get-ObjectValue -Object $primary -Name "shared_facts")) {
-      if ($fact) { [string]$fact }
+    $summaryText = [string](Get-ObjectValue -Object $story -Name "summary")
+    if ([string]::IsNullOrWhiteSpace($summaryText)) {
+      $facts = @(
+        foreach ($fact in @(Get-ObjectValue -Object $story -Name "shared_facts")) {
+          if ($fact) { [string]$fact }
+        }
+        foreach ($support in @(Get-ObjectValue -Object $story -Name "supporting_articles")) {
+          $headline = Get-ObjectValue -Object $support -Name "headline"
+          if ($headline) { [string]$headline }
+        }
+      ) | Select-Object -Unique -First 4
+      if ($facts.Count -gt 0) { $summaryText = $facts -join "; " }
     }
-  ) | Select-Object -First 5)
-  if ($facts.Count -eq 0) {
-    $facts = @(@(
-      foreach ($support in @(Get-ObjectValue -Object $primary -Name "supporting_articles")) {
-        $headline = Get-ObjectValue -Object $support -Name "headline"
-        if ($headline) { [string]$headline }
-      }
-    ) | Select-Object -First 5)
+    if ([string]::IsNullOrWhiteSpace($summaryText)) { $summaryText = "This was one of the clearest developments in the current source set." }
+    $whyText = [string](Get-ObjectValue -Object $story -Name "why_this_matters")
+    if ([string]::IsNullOrWhiteSpace($whyText)) { $whyText = [string](Get-ObjectValue -Object $story -Name "confidence_reason") }
+    $items.Add([pscustomobject][ordered]@{
+        Title = $title
+        Text = (Format-ReportText -Text $summaryText -MaxChars 650)
+        Why = (Format-ReportText -Text $whyText -MaxChars 420)
+        Kind = "Lead"
+      })
   }
 
-  $factSentence = if ($facts.Count -gt 0) { "The validated source record centers on: $($facts -join '; ')." } else { "The validated source record contains a narrow but coherent set of supporting articles." }
-  $filterSentence = if ($rejectedCount -gt 0) { "The report is intentionally narrow because $rejectedCount candidate narrative(s) failed validation and were removed before final assembly." } else { "The retained narrative set passed the final evidence-integrity checks." }
+  foreach ($story in @($otherStories | Select-Object -First 5)) {
+    $title = Get-NarrativeTitle -Narrative $story
+    if ([string]::IsNullOrWhiteSpace($title)) { continue }
+    $key = Get-NormalizedRecordTitleKey -Title $title
+    if ($key -and $seen.ContainsKey($key)) { continue }
+    if ($key) { $seen[$key] = $true }
+    $summaryText = [string](Get-ObjectValue -Object $story -Name "summary")
+    if ([string]::IsNullOrWhiteSpace($summaryText)) { $summaryText = [string](Get-ObjectValue -Object $story -Name "summary_signal") }
+    if ([string]::IsNullOrWhiteSpace($summaryText)) { $summaryText = "This remained visible as a secondary development for the day." }
+    $whyText = [string](Get-ObjectValue -Object $story -Name "why_this_matters")
+    $items.Add([pscustomobject][ordered]@{
+        Title = $title
+        Text = (Format-ReportText -Text $summaryText -MaxChars 460)
+        Why = (Format-ReportText -Text $whyText -MaxChars 260)
+        Kind = "Secondary"
+      })
+  }
 
-  return @(
-    "The strongest validated development in today's source set is $title. It is rated $importance with $confidence confidence and $momentum momentum, supported by $recordCount validated record(s) across $sourceCount represented source or source-group signal(s). $factSentence"
-    "$why The source mix for the validated narrative is: $sources. That mix makes the report more useful for tracking what was actually evidenced than for surveying every possible headline from the day."
-    "$filterSentence What to watch next is whether the same entities, operational claims, and diplomatic or security signals continue to recur across primary grounding sources and international outlets. If additional high-confidence records appear, the brief should expand beyond this core narrative; if they do not, the narrow scope should be read as a quality-control outcome rather than a claim that other stories lacked real-world importance."
-  ) -join "`n`n"
+  foreach ($signal in @($signals | Select-Object -First 5)) {
+    $title = [string](Get-ObjectValue -Object $signal -Name "candidate_group")
+    if ([string]::IsNullOrWhiteSpace($title)) { $title = [string](Get-ObjectValue -Object $signal -Name "title") }
+    if ([string]::IsNullOrWhiteSpace($title)) { continue }
+    $key = Get-NormalizedRecordTitleKey -Title $title
+    if ($key -and $seen.ContainsKey($key)) { continue }
+    if ($key) { $seen[$key] = $true }
+    $signalText = [string](Get-ObjectValue -Object $signal -Name "why_it_may_matter")
+    if ([string]::IsNullOrWhiteSpace($signalText)) { $signalText = [string](Get-ObjectValue -Object $signal -Name "title") }
+    if ([string]::IsNullOrWhiteSpace($signalText)) { $signalText = "This is a lower-confidence development worth monitoring." }
+    $items.Add([pscustomobject][ordered]@{
+        Title = $title
+        Text = (Format-ReportText -Text $signalText -MaxChars 340)
+        Why = ""
+        Kind = "Monitor"
+      })
+  }
+
+  if ($items.Count -eq 0) {
+    return "Today's available source set did not produce a clear lead story. The material points to scattered developments, but there was not enough corroborated detail to write a broad event rundown without overstating what the source set actually contained. The rest of the report should be read as a compact monitoring brief rather than a complete account of the day."
+  }
+
+  $lead = $items[0]
+  $paragraphs = New-Object System.Collections.Generic.List[string]
+  $leadParagraph = "Today's brief opens with $($lead.Title). $($lead.Text)"
+  if (-not [string]::IsNullOrWhiteSpace([string]$lead.Why)) { $leadParagraph = "$leadParagraph $($lead.Why)" }
+  $paragraphs.Add($leadParagraph)
+
+  $nextStories = @($items | Where-Object { $_.Kind -eq "Lead" } | Select-Object -Skip 1 -First 3)
+  if ($nextStories.Count -gt 0) {
+    $sentences = @(
+      foreach ($item in $nextStories) {
+        $sentence = "$($item.Title) was another major item: $($item.Text)"
+        if (-not [string]::IsNullOrWhiteSpace([string]$item.Why)) { $sentence = "$sentence $($item.Why)" }
+        $sentence
+      }
+    )
+    $paragraphs.Add(($sentences -join " "))
+  }
+
+  $secondary = @($items | Where-Object { $_.Kind -eq "Secondary" } | Select-Object -First 4)
+  if ($secondary.Count -gt 0) {
+    $sentences = @(
+      foreach ($item in $secondary) {
+        $sentence = "$($item.Title) also stood out in the secondary file: $($item.Text)"
+        if (-not [string]::IsNullOrWhiteSpace([string]$item.Why)) { $sentence = "$sentence $($item.Why)" }
+        $sentence
+      }
+    )
+    $paragraphs.Add(($sentences -join " "))
+  }
+
+  $watchItems = @($items | Where-Object { $_.Kind -eq "Monitor" } | Select-Object -First 5)
+  if ($watchItems.Count -gt 0) {
+    $sentences = @(
+      foreach ($item in $watchItems) {
+        "$($item.Title) remained worth monitoring: $($item.Text)"
+      }
+    )
+    $paragraphs.Add(($sentences -join " "))
+  }
+
+  $paragraphs.Add("Taken together, the day's source set gives a practical overview of the main news movement before the report turns to deeper analysis. The sections that follow break these same developments into story detail, source framing, historical behavior, evidence confidence, and appendix records; this opening section is meant to give the reader enough news context to understand the day before moving into those comparisons.")
+
+  return ($paragraphs.ToArray() -join "`n`n")
 }
 
 function New-FallbackTopStoriesMarkdown {
