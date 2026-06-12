@@ -855,6 +855,16 @@ Assert-True -Condition (@($evidenceRows | Where-Object { $_.final_lane -eq "Reje
 Assert-True -Condition ([int](Get-ObjectValue -Object $evidenceSummary -Name "retained_records") -eq 7) -Message "Retained evidence denominator is wrong."
 Assert-True -Condition ([int](Get-ObjectValue -Object $evidenceSummary -Name "used_evidence_count") -eq 5) -Message "Evidence utilization numerator does not include near-miss narratives."
 Assert-True -Condition ([double](Get-ObjectValue -Object $evidenceSummary -Name "utilization_rate") -ge 70) -Message "Evidence utilization rate did not count useful secondary lanes."
+$secondaryEvidenceMarkdown = New-SecondaryDevelopmentsMarkdown -AnalysisJson ([pscustomobject][ordered]@{
+    narrative_candidates = @($evidenceCandidateRows)
+    evidence_utilization_rows = @($evidenceRows)
+    emerging_signals = @()
+    narrative_integrity = [pscustomobject][ordered]@{ emerging_signals = @() }
+  }) -ArticleDispositionRows @($evidenceDispositionRows)
+Assert-Matches -Text $secondaryEvidenceMarkdown -Pattern "Energy / Oil Markets" -Message "Multi-source near-miss candidate was not surfaced in secondary developments."
+Assert-Matches -Text $secondaryEvidenceMarkdown -Pattern "Energy / Oil Markets\*\* \(Near-Miss, Multi-source\)" -Message "Multi-source near-miss candidate did not receive the Multi-source evidence label."
+Assert-Matches -Text $secondaryEvidenceMarkdown -Pattern "Immigration / Civil Rights\*\* \(Emerging Signal, Single-source\)" -Message "Single-source emerging signal was not clearly labeled."
+Assert-True -Condition (@([regex]::Matches($secondaryEvidenceMarkdown, "(?m)^- \*\*")).Count -le 8) -Message "Secondary developments exceeded the maximum visible item count."
 $laneConsistencyFixture = [pscustomobject][ordered]@{
   top_story_narratives = @([pscustomobject]@{ narrative = "Validated Iran talks story" })
   other_notable_developments = @([pscustomobject]@{ narrative = "Other notable Ukraine diplomacy story" })
