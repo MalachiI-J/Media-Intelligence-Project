@@ -11132,6 +11132,90 @@ function New-CoverageNotesMarkdown {
   return ($lines.ToArray() -join "`n")
 }
 
+function Get-SecondaryDevelopmentEvidenceLabel {
+  param(
+    [object[]] $Rows = @(),
+    [AllowNull()][object] $CandidateRow = $null,
+    [AllowNull()][string] $Lane = ""
+  )
+
+  $rows = @($Rows | Where-Object { $null -ne $_ })
+  $articleCount = $rows.Count
+  if ($articleCount -eq 0 -and $CandidateRow) { $articleCount = [int](Get-ObjectNumber -Object $CandidateRow -Names @("Articles")) }
+  $sources = @(@(
+    foreach ($row in @($rows)) {
+      $source = [string](Get-ObjectValue -Object $row -Name "source")
+      if (-not [string]::IsNullOrWhiteSpace($source)) { $source.Trim() }
+    }
+  ) | Select-Object -Unique)
+  if ($sources.Count -eq 0 -and $CandidateRow) {
+    $sources = @(([string](Get-ObjectValue -Object $CandidateRow -Name "Sources")) -split "," | ForEach-Object { $_.Trim() } | Where-Object { $_ } | Select-Object -Unique)
+  }
+  $metadataOnlyCount = @($rows | Where-Object { [string](Get-ObjectValue -Object $_ -Name "access_status") -match "(?i)metadata_only|headline|blocked" }).Count
+  if ($articleCount -gt 0 -and $metadataOnlyCount -ge $articleCount) { return "Metadata-only" }
+  if ($sources.Count -ge 2) { return "Multi-source" }
+  if ($sources.Count -eq 1) { return "Single-source" }
+  return "Needs corroboration"
+}
+
+function Get-SecondaryDevelopmentSourceText {
+  param(
+    [object[]] $Rows = @(),
+    [AllowNull()][object] $CandidateRow = $null,
+    [int] $Limit = 3
+  )
+
+  $sources = @(@(
+    foreach ($row in @($Rows | Where-Object { $null -ne $_ })) {
+      $source = [string](Get-ObjectValue -Object $row -Name "source")
+      if (-not [string]::IsNullOrWhiteSpace($source)) { $source.Trim() }
+    }
+  ) | Select-Object -Unique)
+  if ($sources.Count -eq 0 -and $CandidateRow) {
+    $sources = @(([string](Get-ObjectValue -Object $CandidateRow -Name "Sources")) -split "," | ForEach-Object { $_.Trim() } | Where-Object { $_ } | Select-Object -Unique)
+  }
+  if ($sources.Count -eq 0) { return "source signal" }
+  $shown = @($sources | Select-Object -First $Limit)
+  $extra = $sources.Count - $shown.Count
+  if ($extra -gt 0) { return "$($shown -join ', ') +$extra" }
+  return ($shown -join ", ")
+}
+
+function Get-SecondaryDevelopmentDetailText {
+  param(
+    [object[]] $Rows = @(),
+    [AllowNull()][object] $CandidateRow = $null,
+    [AllowNull()][object] $Signal = $null,
+    [AllowNull()][string] $Lane = ""
+  )
+
+  $rows = @($Rows | Where-Object { $null -ne $_ })
+  $firstRow = if ($rows.Count -gt 0) { $rows[0] } else { $null }
+  $parts = New-Object System.Collections.Generic.List[string]
+  foreach ($value in @(
+      (Get-ObjectValue -Object $Signal -Name "why_it_may_matter"),
+      (Get-ObjectValue -Object $firstRow -Name "evidence_lane_reason"),
+      (Get-ObjectValue -Object $CandidateRow -Name "Reason"),
+      (Get-ObjectValue -Object $CandidateRow -Name "Missing Requirement"),
+      (Get-ObjectValue -Object $Signal -Name "needed_for_promotion"),
+      (Get-ObjectValue -Object $CandidateRow -Name "Recommended Action")
+    )) {
+    $text = [string]$value
+    if (-not [string]::IsNullOrWhiteSpace($text) -and -not $parts.Contains($text)) { $parts.Add($text.Trim()) }
+  }
+  $headline = [string](Get-ObjectValue -Object $firstRow -Name "article_title")
+  if (-not [string]::IsNullOrWhiteSpace($headline) -and -not (Test-PromotionMetadataLeakageTitle -Title $headline)) {
+    $parts.Insert(0, "Key signal: $headline")
+  }
+  if ($parts.Count -eq 0) {
+    $laneText = Normalize-NarrativeLane $Lane
+    if ($laneText -eq "Other Notable Development" -or $laneText -eq "Supporting Narrative") { $parts.Add("Validated secondary narrative evidence below the top-story bar.") }
+    elseif ($laneText -eq "Emerging Signal") { $parts.Add("Retained as a monitored signal pending additional corroboration.") }
+    else { $parts.Add("Useful retained evidence, but not strong enough for the Top Story lane.") }
+  }
+  return (Format-ReportText -Text (($parts.ToArray() | Select-Object -First 2) -join " ") -MaxChars 360)
+}
+
 function New-SecondaryDevelopmentsMarkdown {
   param(
     [object] $AnalysisJson,
@@ -11143,25 +11227,37 @@ function New-SecondaryDevelopmentsMarkdown {
   if ($evidenceRows.Count -eq 0) {
     $evidenceRows = @(Get-EvidenceUtilizationRows -AnalysisJson $AnalysisJson -ArticleDispositionRows $articleRows)
   }
-  $secondaryMonitoringRows = @($evidenceRows | Where-Object {
-      (Normalize-NarrativeLane ([string](Get-ObjectValue -Object $_ -Name "final_lane"))) -in @("Other Notable Development", "Supporting Narrative", "Emerging Signal", "Near-Miss", "Orphan Monitoring", "Watchlist")
-    } | Sort-Object @{ Expression = { [double](Get-ObjectNumber -Object $_ -Names @("relevance_score")) }; Descending = $true } | Select-Object -First 8)
+  $evidenceRows = @($evidenceRows | Where-Object {
+      $lane = Normalize-NarrativeLane ([string](Get-ObjectValue -Object $_ -Name "final_lane"))
+      $category = [string](Get-ObjectValue -Object $_ -Name "category")
+      $title = [string](Get-ObjectValue -Object $_ -Name "article_title")
+      $lane -in @("Other Notable Development", "Supporting Narrative", "Supporting Evidence", "Emerging Signal", "Near-Miss", "Orphan Monitoring", "Watchlist") -and
+      $category -notmatch "(?i)low-confidence|miscellaneous" -and
+      -not (Test-PromotionMetadataLeakageTitle -Title $title)
+    })
 
   $emergingSignals = @((Get-ObjectValue -Object $AnalysisJson -Name "emerging_signals") | Where-Object { $null -ne $_ })
   if ($emergingSignals.Count -eq 0) {
     $summary = Get-ObjectValue -Object $AnalysisJson -Name "narrative_integrity"
     if ($summary) { $emergingSignals = @((Get-ObjectValue -Object $summary -Name "emerging_signals") | Where-Object { $null -ne $_ }) }
   }
-  $promotedEmergingCandidates = @((Get-ObjectValue -Object $AnalysisJson -Name "narrative_candidates") | Where-Object {
-      [string](Get-ObjectValue -Object $_ -Name "Status") -eq "Promoted to Emerging Signal"
-    } | Select-Object -First 8)
+  $candidateRows = @((Get-ObjectValue -Object $AnalysisJson -Name "narrative_candidates") | Where-Object { $null -ne $_ })
+  $candidateRows = @($candidateRows | Where-Object {
+      $status = [string](Get-ObjectValue -Object $_ -Name "Status")
+      $score = [double](Get-ObjectNumber -Object $_ -Names @("Promotion Score"))
+      $avgScore = [double](Get-ObjectNumber -Object $_ -Names @("Avg Score"))
+      $status -notmatch "^Rejected" -and ($status -match "^Promoted" -or $score -ge 40 -or $avgScore -ge 30)
+    } | Sort-Object @{ Expression = { [double](Get-ObjectNumber -Object $_ -Names @("Promotion Score")) }; Descending = $true })
 
+  $maxDevelopments = 8
   $lines = New-Object System.Collections.Generic.List[string]
   $lines.Add("# 3. Secondary Developments Worth Monitoring")
   $lines.Add("")
   $seen = @{}
+  $visibleDevelopmentCount = 0
 
-  foreach ($candidateRow in @($promotedEmergingCandidates)) {
+  foreach ($candidateRow in @($candidateRows)) {
+    if ($visibleDevelopmentCount -ge $maxDevelopments) { break }
     $candidate = [string](Get-ObjectValue -Object $candidateRow -Name "Candidate Narrative")
     if ([string]::IsNullOrWhiteSpace($candidate)) { continue }
     $candidateKey = Get-NormalizedRecordTitleKey -Title $candidate
@@ -11172,35 +11268,30 @@ function New-SecondaryDevelopmentsMarkdown {
         $rowCandidate = [string](Get-ObjectValue -Object $_ -Name "candidate_narrative")
         $rowCandidateKey = Get-NormalizedRecordTitleKey -Title $rowCandidate
         if ([string]::IsNullOrWhiteSpace($rowCandidateKey)) { $rowCandidateKey = Get-NormalizedClassificationLabel -Category $rowCandidate }
-        $rowLane = Normalize-NarrativeLane ([string](Get-ObjectValue -Object $_ -Name "final_lane"))
-        $rowLane -in @("Emerging Signal", "Supporting Evidence", "Supporting Narrative", "Other Notable Development", "Watchlist") -and
-        ($rowCandidate -eq $candidate -or ($rowCandidateKey -and $rowCandidateKey -eq $candidateKey))
-      })
+        $rowCandidate -eq $candidate -or ($rowCandidateKey -and $rowCandidateKey -eq $candidateKey)
+      } | Sort-Object @{ Expression = { [double](Get-ObjectNumber -Object $_ -Names @("relevance_score")) }; Descending = $true })
     $matchingSignals = @($emergingSignals | Where-Object {
         $candidateGroup = [string](Get-ObjectValue -Object $_ -Name "candidate_group")
         $candidateGroupKey = Get-NormalizedRecordTitleKey -Title $candidateGroup
         if ([string]::IsNullOrWhiteSpace($candidateGroupKey)) { $candidateGroupKey = Get-NormalizedClassificationLabel -Category $candidateGroup }
         $candidateGroup -eq $candidate -or ($candidateGroupKey -and $candidateGroupKey -eq $candidateKey)
       })
+    if ($matchingEvidenceRows.Count -eq 0 -and $matchingSignals.Count -eq 0 -and ([string](Get-ObjectValue -Object $candidateRow -Name "Status")) -notmatch "^Promoted") { continue }
 
-    $firstSignal = if ($matchingEvidenceRows.Count -gt 0) { $matchingEvidenceRows[0] } elseif ($matchingSignals.Count -gt 0) { $matchingSignals[0] } else { $candidateRow }
+    $status = [string](Get-ObjectValue -Object $candidateRow -Name "Status")
+    $lane = if ($status -match "Other Notable") { "Supporting Narrative" } elseif ($status -match "Emerging") { "Emerging Signal" } elseif ($matchingEvidenceRows.Count -gt 0) { Normalize-NarrativeLane ([string](Get-ObjectValue -Object $matchingEvidenceRows[0] -Name "final_lane")) } else { "Watchlist" }
+    $firstMatchingSignal = if ($matchingSignals.Count -gt 0) { $matchingSignals[0] } else { $null }
+    $label = Get-SecondaryDevelopmentEvidenceLabel -Rows @($matchingEvidenceRows) -CandidateRow $candidateRow -Lane $lane
+    $sourceText = Get-SecondaryDevelopmentSourceText -Rows @($matchingEvidenceRows) -CandidateRow $candidateRow
+    $detail = Get-SecondaryDevelopmentDetailText -Rows @($matchingEvidenceRows) -CandidateRow $candidateRow -Signal $firstMatchingSignal -Lane $lane
+
     $seen[$candidateKey] = $true
-    $source = [string](Get-ObjectValue -Object $firstSignal -Name "source")
-    if ([string]::IsNullOrWhiteSpace($source)) { $source = [string](Get-ObjectValue -Object $candidateRow -Name "Sources") }
-    if ([string]::IsNullOrWhiteSpace($source)) { $source = "source signal" }
-    $why = [string](Get-ObjectValue -Object $firstSignal -Name "why_it_may_matter")
-    if ([string]::IsNullOrWhiteSpace($why)) { $why = [string](Get-ObjectValue -Object $firstSignal -Name "evidence_lane_reason") }
-    if ([string]::IsNullOrWhiteSpace($why)) { $why = [string](Get-ObjectValue -Object $candidateRow -Name "Reason") }
-    $needed = [string](Get-ObjectValue -Object $firstSignal -Name "needed_for_promotion")
-    if ([string]::IsNullOrWhiteSpace($needed)) { $needed = [string](Get-ObjectValue -Object $candidateRow -Name "Missing Requirement") }
-    $status = [string](Get-ObjectValue -Object $firstSignal -Name "status")
-    if ([string]::IsNullOrWhiteSpace($status)) { $status = [string](Get-ObjectValue -Object $candidateRow -Name "Recommended Action") }
-    $detail = @($why, $needed, $status) | Where-Object { -not [string]::IsNullOrWhiteSpace([string]$_) } | Select-Object -First 2
-    if ($detail.Count -eq 0) { $detail = @("Retained below the Top Story evidence bar for monitoring.") }
-    $lines.Add("- **$candidate** (Emerging Signal): $source - $($detail -join ' ')")
+    $visibleDevelopmentCount++
+    $lines.Add("- **$candidate** ($lane, $label): $sourceText - $detail")
   }
 
-  foreach ($signal in @($emergingSignals | Select-Object -First 8)) {
+  foreach ($signal in @($emergingSignals)) {
+    if ($visibleDevelopmentCount -ge $maxDevelopments) { break }
     $candidate = [string](Get-ObjectValue -Object $signal -Name "candidate_group")
     if ([string]::IsNullOrWhiteSpace($candidate)) { $candidate = [string](Get-ObjectValue -Object $signal -Name "category") }
     if ([string]::IsNullOrWhiteSpace($candidate)) { $candidate = [string](Get-ObjectValue -Object $signal -Name "title") }
@@ -11208,36 +11299,47 @@ function New-SecondaryDevelopmentsMarkdown {
     $candidateKey = Get-NormalizedRecordTitleKey -Title $candidate
     if ([string]::IsNullOrWhiteSpace($candidateKey)) { $candidateKey = Get-NormalizedClassificationLabel -Category $candidate }
     if ([string]::IsNullOrWhiteSpace($candidateKey) -or $seen.ContainsKey($candidateKey)) { continue }
+    $matchingEvidenceRows = @($evidenceRows | Where-Object {
+        $rowCandidate = [string](Get-ObjectValue -Object $_ -Name "candidate_narrative")
+        $rowCandidateKey = Get-NormalizedRecordTitleKey -Title $rowCandidate
+        if ([string]::IsNullOrWhiteSpace($rowCandidateKey)) { $rowCandidateKey = Get-NormalizedClassificationLabel -Category $rowCandidate }
+        $rowCandidate -eq $candidate -or ($rowCandidateKey -and $rowCandidateKey -eq $candidateKey)
+      })
+    $label = Get-SecondaryDevelopmentEvidenceLabel -Rows @($matchingEvidenceRows) -CandidateRow $signal -Lane "Emerging Signal"
+    $sourceText = Get-SecondaryDevelopmentSourceText -Rows @($matchingEvidenceRows) -CandidateRow $signal
+    $detail = Get-SecondaryDevelopmentDetailText -Rows @($matchingEvidenceRows) -Signal $signal -Lane "Emerging Signal"
     $seen[$candidateKey] = $true
-    $source = [string](Get-ObjectValue -Object $signal -Name "source")
-    if ([string]::IsNullOrWhiteSpace($source)) { $source = "source signal" }
-    $title = [string](Get-ObjectValue -Object $signal -Name "title")
-    $reason = [string](Get-ObjectValue -Object $signal -Name "why_it_may_matter")
-    if ([string]::IsNullOrWhiteSpace($reason)) { $reason = [string](Get-ObjectValue -Object $signal -Name "needed_for_promotion") }
-    if ([string]::IsNullOrWhiteSpace($reason)) { $reason = "Retained as a lower-confidence signal pending more corroboration." }
-    $titleText = if ([string]::IsNullOrWhiteSpace($title)) { $candidate } else { $title }
-    $lines.Add("- **$candidate** (Emerging Signal): $source - $titleText. $reason")
+    $visibleDevelopmentCount++
+    $lines.Add("- **$candidate** (Emerging Signal, $label): $sourceText - $detail")
   }
 
+  $secondaryMonitoringRows = @($evidenceRows | Sort-Object @{ Expression = { [double](Get-ObjectNumber -Object $_ -Names @("relevance_score")) }; Descending = $true })
   foreach ($row in @($secondaryMonitoringRows)) {
+    if ($visibleDevelopmentCount -ge $maxDevelopments) { break }
     $lane = Normalize-NarrativeLane ([string](Get-ObjectValue -Object $row -Name "final_lane"))
     $candidate = [string](Get-ObjectValue -Object $row -Name "candidate_narrative")
     $title = [string](Get-ObjectValue -Object $row -Name "article_title")
-    $source = [string](Get-ObjectValue -Object $row -Name "source")
-    $reason = [string](Get-ObjectValue -Object $row -Name "evidence_lane_reason")
     if ([string]::IsNullOrWhiteSpace($candidate)) { $candidate = $title }
     if ([string]::IsNullOrWhiteSpace($candidate)) { continue }
     $candidateKey = Get-NormalizedRecordTitleKey -Title $candidate
     if ([string]::IsNullOrWhiteSpace($candidateKey)) { $candidateKey = Get-NormalizedClassificationLabel -Category $candidate }
     if ([string]::IsNullOrWhiteSpace($candidateKey) -or $seen.ContainsKey($candidateKey)) { continue }
-    $seen[$candidateKey] = $true
+    $matchingEvidenceRows = @($evidenceRows | Where-Object {
+        $rowCandidate = [string](Get-ObjectValue -Object $_ -Name "candidate_narrative")
+        $rowCandidateKey = Get-NormalizedRecordTitleKey -Title $rowCandidate
+        if ([string]::IsNullOrWhiteSpace($rowCandidateKey)) { $rowCandidateKey = Get-NormalizedClassificationLabel -Category $rowCandidate }
+        $rowCandidate -eq $candidate -or ($rowCandidateKey -and $rowCandidateKey -eq $candidateKey)
+      })
     if ([string]::IsNullOrWhiteSpace($lane)) { $lane = "Monitoring" }
-    if ([string]::IsNullOrWhiteSpace($source)) { $source = "Source not specified" }
-    if ([string]::IsNullOrWhiteSpace($reason)) { $reason = "Retained as a lower-confidence signal pending more corroboration." }
-    $lines.Add("- **$candidate** ($lane): $source - $title. $reason")
+    $label = Get-SecondaryDevelopmentEvidenceLabel -Rows @($matchingEvidenceRows) -Lane $lane
+    $sourceText = Get-SecondaryDevelopmentSourceText -Rows @($matchingEvidenceRows)
+    $detail = Get-SecondaryDevelopmentDetailText -Rows @($matchingEvidenceRows) -Lane $lane
+    $seen[$candidateKey] = $true
+    $visibleDevelopmentCount++
+    $lines.Add("- **$candidate** ($lane, $label): $sourceText - $detail")
   }
 
-  if ($lines.Count -le 2) {
+  if ($visibleDevelopmentCount -eq 0) {
     $lines.Add("No secondary developments passed monitoring gates today.")
   }
 
