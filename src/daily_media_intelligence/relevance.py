@@ -7,11 +7,12 @@ from dataclasses import dataclass, field
 from typing import Any
 
 
+# Boilerplate and hard-reject patterns remove weak/non-news pages before narrative generation.
 BOILERPLATE_RE = re.compile(
     r"(fox news channel offers its audiences|marlene lenthang is a breaking news reporter|"
     r"jennifer jett is the asia digital editor|is the asia digital editor for nbc news|"
     r"is a breaking news reporter for nbc news|platforms editor for nbc news|"
-    r"is\s+[^.]{0,90}nbc news[â€™']?\s+senior white house correspondent|"
+    r"is\s+[^.]{0,90}nbc news[Ã¢â‚¬â„¢']?\s+senior white house correspondent|"
     r"is nbc news.?s\s+senior white house correspondent|"
     r"is\s+(?:a|an|the)?\s*[^.]{0,90}\b(?:correspondent|reporter|editor|producer|writer)\b\s+(?:for|at|with)\s+(?:nbc news|cnn|fox news|ap|the associated press|bbc news|reuters)|"
     r"contributed reporting|contributed to this report|"
@@ -40,6 +41,7 @@ CULTURE_RE = re.compile(r"(/culture/|\bculture war\b|\bviral culture\b)", re.IGN
 YAHOO_FINANCE_ALLOWED_RE = re.compile(r"^https?://finance\.yahoo\.com/news/", re.IGNORECASE)
 YAHOO_JUNK_RE = re.compile(r"(shopping\.yahoo\.com|gift ideas|affiliate|lifestyle)", re.IGNORECASE)
 
+# Positive/negative relevance rules score intelligence value before records reach Ollama.
 POSITIVE_RULES: tuple[tuple[str, float, str], ...] = (
     (
         r"\b(war|missile|strike|airstrike|bombing|bombardment|drone|troops?|military|"
@@ -192,6 +194,7 @@ def is_hard_reject(text: str, url: str = "", category: str = "") -> tuple[bool, 
     return False, ""
 
 
+# Relevance scoring is the main hard-news gate for the Python pre-AI layer.
 def relevance_score(
     text: str,
     *,
@@ -240,6 +243,7 @@ def relevance_score(
     )
 
 
+# Category validation requires supporting terms before high-value labels are trusted.
 def validate_category(text: str, entities: list[dict[str, str]] | None = None) -> CategoryResult:
     lower = text.lower()
     entity_text = " ".join(entity.get("text", "") for entity in (entities or [])).lower()

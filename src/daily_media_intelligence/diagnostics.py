@@ -7,6 +7,7 @@ from pathlib import Path
 from typing import Any
 
 
+# Shared debug schema explains every keep/reject and classification decision in quality_debug.csv.
 DEBUG_COLUMNS = (
     "title",
     "outlet",
@@ -63,6 +64,7 @@ DEBUG_COLUMNS = (
 )
 
 
+# Quality debug writer is the first place to inspect when junk slips through or good records are rejected.
 def write_quality_debug_csv(path: str | Path, records: list[Any]) -> None:
     target = Path(path)
     with target.open("w", encoding="utf-8-sig", newline="") as handle:
@@ -127,6 +129,7 @@ def write_quality_debug_csv(path: str | Path, records: list[Any]) -> None:
             )
 
 
+# Narrative assembly diagnostics show which records were eligible for clustering and why.
 def write_narrative_assembly_pool_debug_csv(path: str | Path, records: list[Any]) -> None:
     target = Path(path)
     columns = ("Article", "Source", "Eligible", "Reason", "Entities", "Countries", "Frames")
@@ -312,6 +315,7 @@ def write_rejected_after_assembly_debug_csv(path: str | Path, rejected: list[dic
             )
 
 
+# Cluster assignment diagnostics expose final narrative membership decisions.
 def write_cluster_assignment_debug_csv(path: str | Path, records: list[Any]) -> None:
     target = Path(path)
     columns = (

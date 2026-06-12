@@ -10,6 +10,7 @@ from urllib.parse import urlparse
 from rapidfuzz import fuzz
 
 
+# Title and URL normalization make near-duplicate detection stable across outlets and feeds.
 def normalize_title(title: str) -> str:
     normalized = re.sub(r"[^a-z0-9]+", " ", (title or "").lower())
     return re.sub(r"\s+", " ", normalized).strip()
@@ -28,6 +29,7 @@ def is_liveblog_title(title: str, url: str = "") -> bool:
     return "live" in text and ("updates" in text or "liveblog" in text or "/live" in text)
 
 
+# Dedupe preserves the strongest representative while documenting duplicate groups for diagnostics.
 def dedupe_records(records: list[Any], title_threshold: int = 88, url_threshold: int = 92) -> tuple[list[Any], list[dict[str, Any]]]:
     groups: list[list[Any]] = []
     used: set[int] = set()
@@ -116,4 +118,3 @@ def dedupe_records(records: list[Any], title_threshold: int = 88, url_threshold:
         kept.append(record)
 
     return kept, debug_groups
-

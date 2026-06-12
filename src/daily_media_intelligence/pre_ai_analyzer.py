@@ -1,4 +1,15 @@
-"""Command-line pre-AI quality layer for daily media intelligence reports."""
+"""Command-line pre-AI quality layer for daily media intelligence reports.
+
+This CLI is the bridge between raw combined CSV records and the PowerShell
+report builder. It normalizes article fields, removes boilerplate, scores
+relevance, validates categories, deduplicates repeats, extracts entities,
+clusters narratives, computes source density, and writes both the AI-ready JSON
+and the quality-debug CSV used by the dashboard.
+
+The output is intentionally conservative: low-confidence, duplicate,
+boilerplate, and low-value records are documented for debugging but excluded
+from narrative/report lanes before local AI sees the data.
+"""
 
 from __future__ import annotations
 
@@ -222,6 +233,7 @@ def assembly_signal_count(
     return count
 
 
+# Assembly-pool rules decide whether borderline records deserve a narrative-building chance.
 def assembly_pool_decision(
     blocking_reasons: list[str],
     delayed_reasons: list[str],
@@ -246,6 +258,7 @@ def assembly_pool_decision(
     return False, rejection, rejection
 
 
+# Per-row normalization performs cleanup, relevance scoring, category validation, entities, and frames.
 def normalize_record(row: dict[str, Any], index: int, nlp: Any, min_score: float) -> SemanticRecord | None:
     title = row_value(row, "title", "headline")
     description = row_value(row, "description", "summary", "content")
@@ -448,6 +461,7 @@ def cluster_promotion_status(items: list[SemanticRecord], evidence_strength: str
     return "Rejected After Assembly"
 
 
+# Narrative identity rules prevent generic/broad terms from becoming misleading story names.
 IDENTITY_BROAD_TERMS = {
     "ap",
     "ap news",
@@ -902,6 +916,7 @@ def identity_confidence_label(
     return "Low"
 
 
+# Narrative identity converts compatible clusters into evidence-backed story titles and categories.
 def build_narrative_identity(cluster: Any, candidate_id: str, items: list[SemanticRecord]) -> dict[str, Any]:
     text = evidence_text(items)
     countries = meaningful_entity_values(items, {"COUNTRY"}, 8)
@@ -1167,6 +1182,7 @@ def record_to_json(record: SemanticRecord) -> dict[str, Any]:
     }
 
 
+# Source-mix caps prevent one outlet or metadata-heavy records from dominating the AI input.
 SOURCE_GROUP_MAX_SHARE = {
     "AP/Reuters": 0.40,
     "CNN/NBC": 0.30,
@@ -1222,6 +1238,7 @@ def selected_mix_counts(records: list[SemanticRecord]) -> dict[str, Any]:
     }
 
 
+# Balanced selection keeps the strongest records while preserving source diversity.
 def select_quality_records_balanced(records: list[SemanticRecord], limit: int) -> tuple[list[SemanticRecord], dict[str, Any]]:
     ordered = sorted(records, key=quality_sort_key, reverse=True)
     if limit <= 0 or len(ordered) <= limit:
@@ -1333,6 +1350,7 @@ def select_quality_records_balanced(records: list[SemanticRecord], limit: int) -
     }
 
 
+# Output builder writes the structured JSON contract consumed by PowerShell and Ollama.
 def build_output(args: argparse.Namespace) -> tuple[dict[str, Any], list[SemanticRecord]]:
     input_path = Path(args.input_csv)
     nlp, spacy_pipeline = load_spacy_pipeline()

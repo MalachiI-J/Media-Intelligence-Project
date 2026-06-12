@@ -1,3 +1,10 @@
+﻿<#
+Creates a focused one-off report for a single website.
+
+This is separate from the daily intelligence workflow: it scrapes one homepage,
+fetches article pages, builds a compact Markdown report, and can optionally send
+that smaller evidence set to local AI.
+#>
 [CmdletBinding()]
 param(
   [Parameter(Mandatory = $true, Position = 0)]
@@ -33,6 +40,7 @@ param(
 Set-StrictMode -Version Latest
 $ErrorActionPreference = "Stop"
 
+# Small filesystem helpers make each stage fail with a clear message when an expected artifact is missing.
 function Assert-FileCreated {
   param(
     [string] $Path,
@@ -153,6 +161,7 @@ function Format-ReportText {
   return $clean
 }
 
+# Inclusion reasons explain why each article was selected for the single-site report.
 function Get-SpecificInclusionReason {
   param(
     [string] $SourceName,
@@ -201,6 +210,7 @@ function Get-SpecificInclusionReason {
   return "Fetched page record"
 }
 
+# Markdown builders assemble the human-readable single-site report sections.
 function Add-ReportHeader {
   param(
     [string] $Path,
@@ -368,6 +378,7 @@ function Add-HomepageRowsToReport {
   Add-Content -LiteralPath $Path -Value ($lines -join "`n") -Encoding UTF8
 }
 
+# Main execution: scrape homepage, fetch article text, build report, optionally summarize, then clean intermediates.
 $displayName = Get-SiteDisplayName -PageUrl $Url -Name $SiteName
 $slug = New-SafeSlug -Text $displayName
 $timestamp = Get-Date -Format "yyyy-MM-dd_HHmmss"

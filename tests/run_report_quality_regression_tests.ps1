@@ -1,3 +1,11 @@
+﻿<#
+PowerShell regression suite for the daily report assembly logic.
+
+These tests load selected functions from the main scripts without running a full
+news scrape. They protect report structure, narrative validation, appendix
+filters, evidence utilization, promotion/watchlist behavior, and prompt-leak
+repair logic.
+#>
 [CmdletBinding()]
 param()
 
@@ -7,6 +15,7 @@ Set-StrictMode -Version Latest
 $projectRoot = Split-Path -Parent $PSScriptRoot
 $dailyScript = Join-Path -Path $projectRoot -ChildPath "daily_free_news.ps1"
 
+# Minimal assertion helpers keep this test file dependency-free.
 function Assert-True {
   param(
     [bool] $Condition,
@@ -39,6 +48,7 @@ function Assert-NotMatches {
   }
 }
 
+# Load function definitions from the production scripts while avoiding the expensive live workflow.
 $parseErrors = $null
 $tokens = $null
 $ast = [System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path $dailyScript).Path, [ref]$tokens, [ref]$parseErrors)
@@ -60,6 +70,7 @@ $summarizerFunctionText = ($summarizerAst.FindAll({ param($node) $node -is [Syst
   }) -join "`n`n"
 . ([scriptblock]::Create($summarizerFunctionText))
 
+# Profile tests verify the public Fast/Medium/Long commands keep expected defaults.
 $fastProfile = Get-ReportProfileDefaults -Profile Fast
 Assert-True -Condition ($fastProfile["OllamaModel"] -eq "phi3") -Message "Fast profile should default to phi3."
 Assert-True -Condition ($fastProfile["MaxQualityRecords"] -eq 20) -Message "Fast profile should cap quality records at 20."
@@ -85,6 +96,7 @@ catch {
   $profileConflictThrown = $true
 }
 Assert-True -Condition $profileConflictThrown -Message "-Fast should reject conflicting profile names."
+# Synthetic fixtures exercise report repair, narrative validation, and deterministic table generation.
 $story = [pscustomobject][ordered]@{
   narrative = "Iran Diplomacy and Gulf Energy Risk"
   importance = "Very High"

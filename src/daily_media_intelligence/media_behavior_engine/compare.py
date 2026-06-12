@@ -1,4 +1,8 @@
-"""Daily-to-baseline comparison helpers for the media behavior engine."""
+"""Compatibility exports for daily-to-baseline comparison helpers.
+
+The actual implementation lives in metrics.py; this module keeps a small import
+surface for callers that only need comparison output.
+"""
 
 from __future__ import annotations
 

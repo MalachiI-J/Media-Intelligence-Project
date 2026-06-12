@@ -81,6 +81,7 @@ KNOWN_ENTITIES: dict[str, tuple[str, ...]] = {
     ),
 }
 
+# spaCy labels are normalized into the project entity buckets used by reports and clustering.
 SPACY_LABEL_MAP = {
     "GPE": "COUNTRY",
     "LOC": "COUNTRY",
@@ -91,6 +92,7 @@ SPACY_LABEL_MAP = {
 }
 
 
+# spaCy is optional; the pipeline falls back gracefully instead of blocking daily reports.
 def load_spacy_pipeline() -> tuple[Any, str]:
     try:
         return spacy.load("en_core_web_sm"), "en_core_web_sm"
@@ -109,6 +111,7 @@ def normalize_label(label: str) -> str:
     return SPACY_LABEL_MAP.get(label, label)
 
 
+# Entity extraction feeds narrative overlap, entity intelligence tables, and source behavior comparisons.
 def extract_entities(nlp: Any, text: str, limit: int = 24) -> list[dict[str, str]]:
     doc = nlp(text[:6000])
     entities: dict[str, str] = {}

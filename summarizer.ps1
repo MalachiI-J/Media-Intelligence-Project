@@ -1,3 +1,11 @@
+﻿<#
+Generates the AI-written analysis body for the intelligence brief.
+
+The summarizer prepares a compact, prompt-safe representation of structured
+news data, sends it to OpenAI or local Ollama when requested, detects prompt
+leakage/truncation, and falls back to deterministic offline prose when local AI
+is unavailable or unusable.
+#>
 [CmdletBinding()]
 param(
     [Parameter(Mandatory = $true, Position = 0)]
@@ -49,6 +57,7 @@ param(
 Set-StrictMode -Version Latest
 $ErrorActionPreference = "Stop"
 
+# Input normalization helpers flatten CSV/JSON/HTML-ish values before prompt construction.
 function ConvertTo-PlainText {
     param([AllowNull()][string] $Html)
 
@@ -140,6 +149,7 @@ function Import-ScrapedData {
     return $records
 }
 
+# Prompt omission rules remove bulky/debug-only fields so the model sees signal instead of plumbing.
 $PromptOmitPropertyNames = @{}
 @(
     "report_guidance",
@@ -480,6 +490,7 @@ function Format-PromptBriefValue {
     return $text
 }
 
+# Structured intelligence conversion is the main prompt-packing path for final reports.
 function Convert-StructuredIntelligenceToPromptText {
     param(
         [object[]] $Records,
@@ -713,6 +724,7 @@ function Convert-StructuredIntelligenceToPromptText {
     return ($lines -join "`n")
 }
 
+# Chunking keeps local and remote model calls inside practical context/output limits.
 function Split-TextIntoChunks {
     param(
         [string] $Text,
@@ -802,6 +814,7 @@ function Merge-TinyTailChunks {
     return @($items.ToArray())
 }
 
+# AI-output guardrails reject responses that summarize instructions instead of writing the report.
 function Test-PromptInstructionLeak {
     param([AllowNull()][string] $Text)
 
@@ -1108,6 +1121,7 @@ function Get-OfflineHighlights {
     )
 }
 
+# Offline fallback produces a valid report body when model calls fail or are intentionally disabled.
 function New-OfflineSummary {
     param(
         [object[]] $Records,
@@ -1305,6 +1319,7 @@ function New-OfflineSummary {
     return ($lines -join "`n")
 }
 
+# Report style prompts define the allowed sections and prose expectations for the model.
 function Get-StyleInstruction {
     param([string] $SummaryStyle)
 
@@ -2060,6 +2075,7 @@ function Get-OpenAIErrorMessage {
     return $ResponseText
 }
 
+# Remote OpenAI path, kept separate from the local Ollama path for clearer failure handling.
 function Invoke-OpenAISummary {
     param(
         [string] $InputText,
@@ -2205,6 +2221,7 @@ function Assert-OllamaAvailable {
     }
 }
 
+# Local Ollama path handles availability checks, request payloads, and response extraction.
 function Invoke-OllamaSummary {
     param(
         [string] $InputText,
@@ -2311,6 +2328,7 @@ $Columns = @(
         Where-Object { $_ }
 )
 
+# Main execution: load evidence, prepare prompt text, call AI/fallback, and write Markdown output.
 $records = @(Import-ScrapedData -Paths $InputPath)
 if ($records.Count -eq 0) {
     throw "No records were loaded from the input path."

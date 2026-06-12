@@ -1,3 +1,10 @@
+﻿<#
+Fetches metadata records from NewsAPI for sources configured by the daily run.
+
+NewsAPI records are useful for source diversity, topic/entity signals, and
+coverage momentum, but they remain metadata-weighted unless article text is
+available elsewhere.
+#>
 [CmdletBinding()]
 param(
     [ValidateSet("TopHeadlines", "Everything", "Sources")]
@@ -56,6 +63,7 @@ function Add-QueryParameter {
     )
 }
 
+# Request builders keep endpoint/query parameter handling in one place.
 function New-NewsApiUri {
     param(
         [string] $SelectedEndpoint,
@@ -108,6 +116,7 @@ function Get-ErrorResponseText {
     }
 }
 
+# Error helpers unwrap NewsAPI response bodies so quota/auth failures are easier to diagnose.
 function Get-NewsApiErrorMessage {
     param([object] $ErrorRecord)
 
@@ -165,6 +174,7 @@ function Test-IsMetadataSignalSource {
     return ($combined -match "(?i)(financial times|financial-times|(^|//|\.|/)ft\.com\b|bloomberg|wall street journal|\bwsj\b|yahoo finance|finance\.yahoo\.com|axios)")
 }
 
+# Source metadata helpers assign role/category/weight before records join the daily pipeline.
 function Get-NewsApiSourceRole {
     param(
         [string] $SourceName,
@@ -194,6 +204,7 @@ function Get-NewsApiSourceCategory {
     return ""
 }
 
+# Article conversion maps NewsAPI JSON into the same CSV shape as scraped records.
 function Convert-Article {
     param([object] $Article)
 
@@ -274,6 +285,7 @@ if (-not $ApiKey) {
     throw "Set NEWSAPI_KEY or pass -ApiKey to use NewsAPI."
 }
 
+# Main execution: validate API key, build query, request pages, convert records, and export them.
 $ApiKey = $ApiKey.Trim().Trim('"').Trim("'")
 if ($ApiKey -match "^(YOUR_API_KEY|your-api-key|<.*>)$") {
     throw "NEWSAPI_KEY is still set to a placeholder. Set it to your real NewsAPI key, then rerun this script."

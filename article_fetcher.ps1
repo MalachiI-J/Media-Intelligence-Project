@@ -1,3 +1,11 @@
+﻿<#
+Fetches article pages discovered by scraper.ps1 and enriches them with text,
+metadata, canonical URLs, access status, source role, and content weighting.
+
+This stage decides whether a record is full-text grounding, metadata-only,
+blocked, or failed, which later controls how much the record can influence the
+report.
+#>
 [CmdletBinding()]
 param(
     [Parameter(Mandatory = $true, Position = 0)]
@@ -8,7 +16,8 @@ param(
     [ValidateSet("Auto", "Csv", "Json")]
     [string] $Format = "Auto",
 
-    [string[]] $LinkColumns = @("link", "url", "links"),
+    [string[]] # Main execution: collect candidate article URLs, fetch each page, classify access status, and export enriched rows.
+$LinkColumns = @("link", "url", "links"),
     [int] $MaxArticles = 30,
     [int] $MaxArticleChars = 15000,
     [int] $TimeoutSec = 12,
@@ -25,6 +34,7 @@ param(
 Set-StrictMode -Version Latest
 $ErrorActionPreference = "Stop"
 
+# Boilerplate patterns strip navigation, author bios, subscription text, and site chrome from fetched pages.
 $boilerplatePatterns = @(
     "fox news channel offers",
     "fox news media",
@@ -121,6 +131,7 @@ function Clean-ExtractedText {
     return ([regex]::Replace($normalized, "[ \t]+", " ")).Trim()
 }
 
+# Input helpers accept CSV or JSON from scraper/news sources and normalize records for fetching.
 function Import-InputData {
     param([string[]] $Paths)
 
@@ -212,6 +223,7 @@ function Test-PatternMatch {
     return $false
 }
 
+# URL filters avoid videos, indexes, low-value sections, and non-article pages before HTTP fetches.
 function Test-ArticleUrl {
     param(
         [string] $Url,
@@ -504,6 +516,7 @@ function Get-MetadataSnippet {
     return ""
 }
 
+# Source role and content weight determine whether a record is grounding evidence or light metadata signal.
 function Get-ContentWeight {
     param(
         [string] $AccessStatus,
@@ -567,6 +580,7 @@ function ConvertFrom-JsonStringLiteral {
     }
 }
 
+# HTTP wrapper centralizes timeout, user-agent, and response error handling.
 function Invoke-HttpGetContent {
     param(
         [string] $Url,
@@ -737,6 +751,7 @@ function Get-ParagraphTextFromBlock {
     return ($paragraphs -join "`n`n").Trim()
 }
 
+# Article extraction pulls readable paragraphs and falls back through metadata/JSON-LD when needed.
 function Get-ReadableArticleText {
     param([string] $Html)
 
@@ -880,6 +895,7 @@ function Get-ArticleExtract {
     }
 }
 
+# Main execution: collect candidate article URLs, fetch each page, classify access status, and export enriched rows.
 $LinkColumns = @(
     $LinkColumns |
         ForEach-Object { $_ -split "," } |

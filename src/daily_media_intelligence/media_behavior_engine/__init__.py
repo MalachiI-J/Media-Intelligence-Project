@@ -1,4 +1,9 @@
-"""Historical source behavior analysis for Daily Media Intelligence."""
+"""Historical media behavior engine package.
+
+The engine reads archived daily records and produces source emphasis profiles,
+framing baselines, omission/underrepresentation metrics, similarity scores, and
+daily comparison exports for the main report.
+"""
 
 __all__ = ["__version__"]
 

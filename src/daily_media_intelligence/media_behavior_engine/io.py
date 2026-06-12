@@ -13,6 +13,7 @@ from typing import Any
 from .frames import canonical_source, classify_frames, source_group
 
 
+# BehaviorRecord is the normalized historical article shape used by all behavior metrics.
 @dataclass
 class BehaviorRecord:
     id: str
@@ -117,6 +118,7 @@ def row_value(row: dict[str, Any], *names: str) -> Any:
     return ""
 
 
+# JSON readers handle several daily-project output shapes so old archives remain usable.
 def rows_from_json_object(obj: Any) -> list[dict[str, Any]]:
     if isinstance(obj, list):
         return [item for item in obj if isinstance(item, dict)]
@@ -177,6 +179,7 @@ def is_likely_record_file(path: Path) -> bool:
     return any(fragment in name for fragment in accept_fragments)
 
 
+# File discovery walks archive folders while skipping generated reports/debug files that are not article records.
 def discover_input_files(input_dir: str | None, input_files: list[str] | None) -> list[Path]:
     files: list[Path] = []
     if input_dir:
@@ -197,6 +200,7 @@ def discover_input_files(input_dir: str | None, input_files: list[str] | None) -
     return sorted(unique.values())
 
 
+# Record normalization fills missing fields, applies frames, and prepares entities/topics for metrics.
 def normalize_record(row: dict[str, Any], source_path: Path, index: int) -> BehaviorRecord | None:
     title = clean_text(row_value(row, "title", "headline"))
     description = clean_text(row_value(row, "description", "summary", "excerpt", "content"))
@@ -268,6 +272,7 @@ def normalize_record(row: dict[str, Any], source_path: Path, index: int) -> Beha
     )
 
 
+# Loader applies the lookback window and returns only normalized behavior records.
 def load_records(input_dir: str | None, input_files: list[str] | None, lookback_days: int) -> list[BehaviorRecord]:
     files = discover_input_files(input_dir, input_files)
     now = datetime.now(timezone.utc)

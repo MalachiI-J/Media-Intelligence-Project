@@ -1,3 +1,18 @@
+﻿<#
+Daily Media Intelligence pipeline entrypoint.
+
+How this script runs:
+1. Select a report profile and source stack.
+2. Scrape configured homepages and optionally pull NewsAPI metadata.
+3. Normalize, deduplicate, freshness-check, and quality-filter article records.
+4. Run the Python pre-AI analyzer for classification, narrative clustering, entity extraction, source density, and debug CSV output.
+5. Build narrative authority data in PowerShell: final categories, final lanes, evidence utilization, promotion readiness, and report validation state.
+6. Ask local AI only for the prose analysis body, then merge deterministic tables, appendix, and validation metadata around it.
+7. Validate the final Markdown before PDF conversion, write dashboards/debug artifacts, archive successful behavior inputs, and clean intermediates.
+
+Design note:
+The script is intentionally strict after pre-AI filtering. Dashboard, appendix, report, and debug outputs should all read from the same final authority objects so rejected or low-confidence evidence cannot quietly leak back into the PDF.
+#>
 [CmdletBinding()]
 param(
   [datetime] $ReportDate = (Get-Date).Date,
@@ -64,6 +79,7 @@ param(
 Set-StrictMode -Version Latest
 $ErrorActionPreference = "Stop"
 
+# Basic filesystem and required-script guards used throughout the workflow.
 function Ensure-Directory {
   param([string] $Path)
 
@@ -80,6 +96,7 @@ function Assert-Script {
   }
 }
 
+# Report profiles centralize the Fast/Medium/Long defaults so daily commands stay short.
 function Get-ReportProfileDefaults {
   param(
     [ValidateSet("Fast", "Medium", "Long")]
@@ -212,6 +229,7 @@ function Get-RelativeArtifactPath {
   return (Split-Path -Path $FullPath -Leaf)
 }
 
+# Run archives preserve the inputs/debug files needed to investigate failed or unusual reports.
 function Save-RunArchive {
   param(
     [string] $ArchivePath,
@@ -321,6 +339,7 @@ function Save-NewsArchive {
   return (Resolve-Path -LiteralPath $targetDirectory).Path
 }
 
+# Safe row/object readers keep CSV and JSON access consistent under Set-StrictMode.
 function Get-RowValue {
   param(
     [AllowNull()][object] $Row,
@@ -342,6 +361,19 @@ function Get-RowValue {
   }
 
   return ([string]$property.Value).Trim()
+}
+
+function Get-FirstRowValue {
+  param(
+    [AllowNull()][object] $Row,
+    [string[]] $Names
+  )
+
+  foreach ($name in @($Names)) {
+    $value = Get-RowValue -Row $Row -Name $name
+    if (-not [string]::IsNullOrWhiteSpace($value)) { return $value }
+  }
+  return ""
 }
 
 function Format-ReportText {
@@ -405,6 +437,7 @@ function ConvertTo-DisplayValue {
   return ($words -join " ")
 }
 
+# Source catalog helpers define which outlets are scraped and how their records are weighted.
 function New-SourceDefinition {
   param(
     [string] $Name,
@@ -501,6 +534,7 @@ function Get-SourceDefinitionByName {
   return @($Definitions | Where-Object { $_.Name -eq $Name } | Select-Object -First 1)
 }
 
+# Appendix/evidence reason helpers explain why a retained article is useful in the final report.
 function Get-AppendixReason {
   param(
     [string] $Outlet,
@@ -993,6 +1027,7 @@ function New-SecondaryNarrativesFromOrphans {
   return @($rescued.ToArray() | Sort-Object @{ Expression = { Get-ObjectNumber -Object $_ -Names @("average_relevance") }; Descending = $true } | Select-Object -First $Limit)
 }
 
+# Lightweight PowerShell quality gate used before the deeper Python pre-AI analyzer runs.
 function Get-NewsQualityProfile {
   param([object] $Row)
 
@@ -1322,6 +1357,7 @@ function Test-IsNprRecord {
   return ($combined -match "(?i)\bnpr\b|national public radio|npr\.org|national-public-radio")
 }
 
+# Pre-AI summaries make the Python quality layer observable from PowerShell and the dashboard.
 function Write-PreAiSummary {
   param(
     [string] $Path,
@@ -1351,6 +1387,7 @@ function Write-PreAiSummary {
   } | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath $Path -Encoding UTF8
 }
 
+# Generic object access helpers support mixed PSCustomObject/CSV/JSON records safely.
 function Get-ObjectValue {
   param(
     [AllowNull()][object] $Object,
@@ -1515,6 +1552,7 @@ function Get-RecordContentWeightNumber {
   return Get-DefaultContentWeightForOutlet -Outlet $source -AccessStatus $access -SourceRole $role
 }
 
+# Narrative classification helpers measure source density, entity overlap, frames, and category validity.
 function Get-NarrativeCoverageTotals {
   param([AllowNull()][object] $Narrative)
 
@@ -2544,6 +2582,7 @@ function Get-ArticleAuthorityId {
   return $id
 }
 
+# Final authority rows prevent downstream report/dashboard components from reclassifying articles independently.
 function New-FinalArticleClassificationRows {
   param([AllowNull()][object] $AnalysisJson)
 
@@ -2768,6 +2807,7 @@ function Find-AiReadyRecordByTitle {
   return $null
 }
 
+# Story-evidence repair helpers keep AI-written story sections tied to validated source articles.
 function Get-SupportingArticleValidation {
   param(
     [AllowNull()][object] $Narrative,
@@ -3135,6 +3175,7 @@ function Repair-StoryEvidenceForCurrentTitle {
   return $Story
 }
 
+# Narrative integrity gates detect contamination, weak evidence, boilerplate, orphaned records, and bad key developments.
 function Get-NarrativeIntegritySummary {
   param([AllowNull()][object] $AnalysisJson)
 
@@ -3719,6 +3760,7 @@ function Set-NarrativeIntegrityFields {
   return $refreshedSummary
 }
 
+# Markdown/HTML helpers are display-only; they should not change evidence decisions.
 function ConvertTo-MarkdownCell {
   param([AllowNull()][object] $Value)
 
@@ -3817,6 +3859,7 @@ function Get-ReportQualityLabel {
   return "Needs review"
 }
 
+# Quality scoring turns pipeline health into dashboard-friendly component scores and caps.
 function New-ReportQualityScore {
   param(
     [object] $AnalysisJson,
@@ -4370,6 +4413,7 @@ function New-ReportQualityScore {
   }
 }
 
+# The dashboard is a diagnostic view of the final state, not a separate decision engine.
 function New-QualityDashboardHtml {
   param(
     [string] $OutputPath,
@@ -5053,14 +5097,9 @@ function New-QualityDashboardHtml {
     [pscustomobject][ordered]@{ Check = "Report PDF"; Value = $ReportPdf }
   )
 
-  $cardHtml = New-Object System.Collections.Generic.List[string]
-  foreach ($card in $summaryCards) {
-    $cardHtml.Add("<div class=""metric-card""><div class=""metric-label"">$(ConvertTo-HtmlText $card.Label)</div><div class=""metric-value"">$(ConvertTo-HtmlText $card.Value)</div><div class=""metric-note"">$(ConvertTo-HtmlText $card.Note)</div></div>")
-  }
-  $narrativeCardHtml = New-Object System.Collections.Generic.List[string]
-  foreach ($card in $narrativeCards) {
-    $narrativeCardHtml.Add("<div class=""metric-card""><div class=""metric-label"">$(ConvertTo-HtmlText $card.Label)</div><div class=""metric-value"">$(ConvertTo-HtmlText $card.Value)</div><div class=""metric-note"">$(ConvertTo-HtmlText $card.Note)</div></div>")
-  }
+  $metricCardHtml = { "<div class=""metric-card""><div class=""metric-label"">$(ConvertTo-HtmlText $_.Label)</div><div class=""metric-value"">$(ConvertTo-HtmlText $_.Value)</div><div class=""metric-note"">$(ConvertTo-HtmlText $_.Note)</div></div>" }
+  $cardHtml = @($summaryCards | ForEach-Object $metricCardHtml)
+  $narrativeCardHtml = @($narrativeCards | ForEach-Object $metricCardHtml)
 
   $preAiStatus = if ($preAiSummary -and [bool](Get-ObjectValue -Object $preAiSummary -Name "ran_successfully")) { "Complete" } elseif ($preAiSummary) { "Failed or disabled" } else { "Unavailable" }
   $baselineLookback = Get-ObjectValue -Object $historicalBehavior -Name "lookback_days"
@@ -5458,6 +5497,7 @@ function Test-TopicEntityMatch {
   return $true
 }
 
+# Historical behavior helpers compare today's frames and source mix against the archived baseline.
 function Get-BehaviorSourceName {
   param([object] $Record)
 
@@ -6939,6 +6979,7 @@ function Add-EvidenceTraceMapRow {
     })
 }
 
+# Evidence trace helpers connect report claims back to article-level support.
 function New-EvidenceTraceMapRows {
   param([object] $AnalysisJson)
 
@@ -7050,6 +7091,7 @@ function Write-EvidenceTraceMapDebug {
 
   @($Rows) | Export-Csv -LiteralPath $Path -NoTypeInformation -Encoding UTF8
 }
+# Programmatic tables are generated deterministically so Ollama does not invent source density or entity counts.
 function New-ProgrammaticTablesMarkdown {
   param([object] $AnalysisJson)
 
@@ -7575,6 +7617,7 @@ function Get-AppendixRecordCountFromMarkdown {
   return @([regex]::Matches($appendixText, "(?im)^\s*##\s+")).Count
 }
 
+# Final report validation checks structure, bad starts, appendix size, rejected-story leakage, and truncation risk.
 function New-FinalReportStats {
   param(
     [string] $AiOutput,
@@ -7820,6 +7863,7 @@ function Test-FinalNarrativeIntegrity {
   }
 }
 
+# Debug writers expose the intermediate decisions that drive report quality and dashboard scores.
 function Write-ClusterAssignmentDebug {
   param(
     [object] $AnalysisJson,
@@ -8252,6 +8296,7 @@ function Write-NarrativeTitleDebug {
   @($rows) | Export-Csv -LiteralPath $Path -NoTypeInformation -Encoding UTF8
 }
 
+# Local-AI guardrails repair or reject prompt-summary output before it can enter the PDF.
 function New-OllamaInputValidation {
   param([object] $AnalysisJson)
 
@@ -9119,6 +9164,7 @@ function New-PipelineConsistencyCheck {
   }
 }
 
+# Evidence utilization assigns every retained article to a final lane or an explicit rejection reason.
 function Get-ArticleDispositionRows {
   param(
     [object] $AnalysisJson,
@@ -10074,6 +10120,7 @@ function Get-WatchlistNeededForPromotion {
   }
 }
 
+# Promotion/watchlist helpers surface useful secondary evidence without weakening Top Story gates.
 function New-EvidencePromotionWatchlist {
   param(
     [object] $AnalysisJson,
@@ -10625,6 +10672,7 @@ function Add-UniqueStoryToAnalysis {
   $AnalysisJson | Add-Member -NotePropertyName $CollectionName -NotePropertyValue @($collection.ToArray()) -Force
 }
 
+# Reconciliation is where candidate narratives become final lanes after strength, contamination, and identity checks.
 function Invoke-NarrativeValidationReconciliation {
   param([object] $AnalysisJson)
 
@@ -10875,6 +10923,7 @@ function Get-AllowedArticleLanes {
   return @("Core Evidence", "Supporting Evidence", "Emerging Signal", "Watchlist", "Orphan Monitoring", "Rejected")
 }
 
+# Final state objects are the authority shared by report rendering, dashboard rendering, and validation.
 function New-FinalNarrativeState {
   param(
     [object] $AnalysisJson,
@@ -11132,6 +11181,67 @@ function New-CoverageNotesMarkdown {
   return ($lines.ToArray() -join "`n")
 }
 
+function Get-SecondaryDevelopmentKey {
+  param([AllowNull()][string] $Value)
+
+  if ([string]::IsNullOrWhiteSpace($Value)) { return "" }
+  $key = Get-NormalizedRecordTitleKey -Title $Value
+  if ([string]::IsNullOrWhiteSpace($key)) { $key = Get-NormalizedClassificationLabel -Category $Value }
+  return $key
+}
+
+function Get-SecondaryDevelopmentSources {
+  param(
+    [object[]] $Rows = @(),
+    [AllowNull()][object] $CandidateRow = $null
+  )
+
+  return @(@(
+      foreach ($row in @($Rows | Where-Object { $null -ne $_ })) {
+        $source = [string](Get-ObjectValue -Object $row -Name "source")
+        if (-not [string]::IsNullOrWhiteSpace($source)) { $source.Trim() }
+      }
+      foreach ($source in @(([string](Get-ObjectValue -Object $CandidateRow -Name "Sources")) -split ",")) {
+        if (-not [string]::IsNullOrWhiteSpace($source)) { $source.Trim() }
+      }
+      $directSource = [string](Get-ObjectValue -Object $CandidateRow -Name "source")
+      if (-not [string]::IsNullOrWhiteSpace($directSource)) { $directSource.Trim() }
+    ) | Where-Object { $_ } | Select-Object -Unique)
+}
+
+function Get-SecondaryDevelopmentEvidenceRows {
+  param(
+    [object[]] $EvidenceRows = @(),
+    [AllowNull()][string] $Candidate = "",
+    [switch] $SortByScore
+  )
+
+  $candidateKey = Get-SecondaryDevelopmentKey $Candidate
+  if ([string]::IsNullOrWhiteSpace($candidateKey)) { return @() }
+  $matches = @($EvidenceRows | Where-Object {
+      $rowCandidate = [string](Get-ObjectValue -Object $_ -Name "candidate_narrative")
+      $rowCandidate -eq $Candidate -or (Get-SecondaryDevelopmentKey $rowCandidate) -eq $candidateKey
+    })
+  if ($SortByScore) {
+    return @($matches | Sort-Object @{ Expression = { [double](Get-ObjectNumber -Object $_ -Names @("relevance_score")) }; Descending = $true })
+  }
+  return @($matches)
+}
+
+function Get-SecondaryDevelopmentSignals {
+  param(
+    [object[]] $Signals = @(),
+    [AllowNull()][string] $Candidate = ""
+  )
+
+  $candidateKey = Get-SecondaryDevelopmentKey $Candidate
+  if ([string]::IsNullOrWhiteSpace($candidateKey)) { return @() }
+  return @($Signals | Where-Object {
+      $candidateGroup = [string](Get-ObjectValue -Object $_ -Name "candidate_group")
+      $candidateGroup -eq $Candidate -or (Get-SecondaryDevelopmentKey $candidateGroup) -eq $candidateKey
+    })
+}
+
 function Get-SecondaryDevelopmentEvidenceLabel {
   param(
     [object[]] $Rows = @(),
@@ -11142,15 +11252,7 @@ function Get-SecondaryDevelopmentEvidenceLabel {
   $rows = @($Rows | Where-Object { $null -ne $_ })
   $articleCount = $rows.Count
   if ($articleCount -eq 0 -and $CandidateRow) { $articleCount = [int](Get-ObjectNumber -Object $CandidateRow -Names @("Articles")) }
-  $sources = @(@(
-    foreach ($row in @($rows)) {
-      $source = [string](Get-ObjectValue -Object $row -Name "source")
-      if (-not [string]::IsNullOrWhiteSpace($source)) { $source.Trim() }
-    }
-  ) | Select-Object -Unique)
-  if ($sources.Count -eq 0 -and $CandidateRow) {
-    $sources = @(([string](Get-ObjectValue -Object $CandidateRow -Name "Sources")) -split "," | ForEach-Object { $_.Trim() } | Where-Object { $_ } | Select-Object -Unique)
-  }
+  $sources = @(Get-SecondaryDevelopmentSources -Rows @($rows) -CandidateRow $CandidateRow)
   $metadataOnlyCount = @($rows | Where-Object { [string](Get-ObjectValue -Object $_ -Name "access_status") -match "(?i)metadata_only|headline|blocked" }).Count
   if ($articleCount -gt 0 -and $metadataOnlyCount -ge $articleCount) { return "Metadata-only" }
   if ($sources.Count -ge 2) { return "Multi-source" }
@@ -11165,15 +11267,7 @@ function Get-SecondaryDevelopmentSourceText {
     [int] $Limit = 3
   )
 
-  $sources = @(@(
-    foreach ($row in @($Rows | Where-Object { $null -ne $_ })) {
-      $source = [string](Get-ObjectValue -Object $row -Name "source")
-      if (-not [string]::IsNullOrWhiteSpace($source)) { $source.Trim() }
-    }
-  ) | Select-Object -Unique)
-  if ($sources.Count -eq 0 -and $CandidateRow) {
-    $sources = @(([string](Get-ObjectValue -Object $CandidateRow -Name "Sources")) -split "," | ForEach-Object { $_.Trim() } | Where-Object { $_ } | Select-Object -Unique)
-  }
+  $sources = @(Get-SecondaryDevelopmentSources -Rows @($Rows) -CandidateRow $CandidateRow)
   if ($sources.Count -eq 0) { return "source signal" }
   $shown = @($sources | Select-Object -First $Limit)
   $extra = $sources.Count - $shown.Count
@@ -11200,8 +11294,8 @@ function Get-SecondaryDevelopmentDetailText {
       (Get-ObjectValue -Object $Signal -Name "needed_for_promotion"),
       (Get-ObjectValue -Object $CandidateRow -Name "Recommended Action")
     )) {
-    $text = [string]$value
-    if (-not [string]::IsNullOrWhiteSpace($text) -and -not $parts.Contains($text)) { $parts.Add($text.Trim()) }
+    $part = [string]$value
+    if (-not [string]::IsNullOrWhiteSpace($part) -and -not $parts.Contains($part)) { $parts.Add($part.Trim()) }
   }
   $headline = [string](Get-ObjectValue -Object $firstRow -Name "article_title")
   if (-not [string]::IsNullOrWhiteSpace($headline) -and -not (Test-PromotionMetadataLeakageTitle -Title $headline)) {
@@ -11216,6 +11310,23 @@ function Get-SecondaryDevelopmentDetailText {
   return (Format-ReportText -Text (($parts.ToArray() | Select-Object -First 2) -join " ") -MaxChars 360)
 }
 
+function Add-SecondaryDevelopmentMarkdownLine {
+  param(
+    [System.Collections.Generic.List[string]] $Lines,
+    [string] $Candidate,
+    [string] $Lane,
+    [object[]] $EvidenceRows = @(),
+    [AllowNull()][object] $CandidateRow = $null,
+    [AllowNull()][object] $Signal = $null
+  )
+
+  $label = Get-SecondaryDevelopmentEvidenceLabel -Rows @($EvidenceRows) -CandidateRow $CandidateRow -Lane $Lane
+  $sourceText = Get-SecondaryDevelopmentSourceText -Rows @($EvidenceRows) -CandidateRow $CandidateRow
+  $detail = Get-SecondaryDevelopmentDetailText -Rows @($EvidenceRows) -CandidateRow $CandidateRow -Signal $Signal -Lane $Lane
+  $Lines.Add("- **$Candidate** ($Lane, $label): $sourceText - $detail")
+}
+
+# Secondary developments give validated-but-not-top evidence visibility without promoting it into Top Story status.
 function New-SecondaryDevelopmentsMarkdown {
   param(
     [object] $AnalysisJson,
@@ -11259,35 +11370,17 @@ function New-SecondaryDevelopmentsMarkdown {
   foreach ($candidateRow in @($candidateRows)) {
     if ($visibleDevelopmentCount -ge $maxDevelopments) { break }
     $candidate = [string](Get-ObjectValue -Object $candidateRow -Name "Candidate Narrative")
-    if ([string]::IsNullOrWhiteSpace($candidate)) { continue }
-    $candidateKey = Get-NormalizedRecordTitleKey -Title $candidate
-    if ([string]::IsNullOrWhiteSpace($candidateKey)) { $candidateKey = Get-NormalizedClassificationLabel -Category $candidate }
+    $candidateKey = Get-SecondaryDevelopmentKey $candidate
     if ([string]::IsNullOrWhiteSpace($candidateKey) -or $seen.ContainsKey($candidateKey)) { continue }
-
-    $matchingEvidenceRows = @($evidenceRows | Where-Object {
-        $rowCandidate = [string](Get-ObjectValue -Object $_ -Name "candidate_narrative")
-        $rowCandidateKey = Get-NormalizedRecordTitleKey -Title $rowCandidate
-        if ([string]::IsNullOrWhiteSpace($rowCandidateKey)) { $rowCandidateKey = Get-NormalizedClassificationLabel -Category $rowCandidate }
-        $rowCandidate -eq $candidate -or ($rowCandidateKey -and $rowCandidateKey -eq $candidateKey)
-      } | Sort-Object @{ Expression = { [double](Get-ObjectNumber -Object $_ -Names @("relevance_score")) }; Descending = $true })
-    $matchingSignals = @($emergingSignals | Where-Object {
-        $candidateGroup = [string](Get-ObjectValue -Object $_ -Name "candidate_group")
-        $candidateGroupKey = Get-NormalizedRecordTitleKey -Title $candidateGroup
-        if ([string]::IsNullOrWhiteSpace($candidateGroupKey)) { $candidateGroupKey = Get-NormalizedClassificationLabel -Category $candidateGroup }
-        $candidateGroup -eq $candidate -or ($candidateGroupKey -and $candidateGroupKey -eq $candidateKey)
-      })
-    if ($matchingEvidenceRows.Count -eq 0 -and $matchingSignals.Count -eq 0 -and ([string](Get-ObjectValue -Object $candidateRow -Name "Status")) -notmatch "^Promoted") { continue }
-
+    $matchingEvidenceRows = @(Get-SecondaryDevelopmentEvidenceRows -EvidenceRows @($evidenceRows) -Candidate $candidate -SortByScore)
+    $matchingSignals = @(Get-SecondaryDevelopmentSignals -Signals @($emergingSignals) -Candidate $candidate)
     $status = [string](Get-ObjectValue -Object $candidateRow -Name "Status")
-    $lane = if ($status -match "Other Notable") { "Supporting Narrative" } elseif ($status -match "Emerging") { "Emerging Signal" } elseif ($matchingEvidenceRows.Count -gt 0) { Normalize-NarrativeLane ([string](Get-ObjectValue -Object $matchingEvidenceRows[0] -Name "final_lane")) } else { "Watchlist" }
-    $firstMatchingSignal = if ($matchingSignals.Count -gt 0) { $matchingSignals[0] } else { $null }
-    $label = Get-SecondaryDevelopmentEvidenceLabel -Rows @($matchingEvidenceRows) -CandidateRow $candidateRow -Lane $lane
-    $sourceText = Get-SecondaryDevelopmentSourceText -Rows @($matchingEvidenceRows) -CandidateRow $candidateRow
-    $detail = Get-SecondaryDevelopmentDetailText -Rows @($matchingEvidenceRows) -CandidateRow $candidateRow -Signal $firstMatchingSignal -Lane $lane
+    if ($matchingEvidenceRows.Count -eq 0 -and $matchingSignals.Count -eq 0 -and $status -notmatch "^Promoted") { continue }
 
+    $lane = if ($status -match "Other Notable") { "Supporting Narrative" } elseif ($status -match "Emerging") { "Emerging Signal" } elseif ($matchingEvidenceRows.Count -gt 0) { Normalize-NarrativeLane ([string](Get-ObjectValue -Object $matchingEvidenceRows[0] -Name "final_lane")) } else { "Watchlist" }
     $seen[$candidateKey] = $true
     $visibleDevelopmentCount++
-    $lines.Add("- **$candidate** ($lane, $label): $sourceText - $detail")
+    Add-SecondaryDevelopmentMarkdownLine -Lines $lines -Candidate $candidate -Lane $lane -EvidenceRows @($matchingEvidenceRows) -CandidateRow $candidateRow -Signal $(if ($matchingSignals.Count -gt 0) { $matchingSignals[0] } else { $null })
   }
 
   foreach ($signal in @($emergingSignals)) {
@@ -11295,48 +11388,26 @@ function New-SecondaryDevelopmentsMarkdown {
     $candidate = [string](Get-ObjectValue -Object $signal -Name "candidate_group")
     if ([string]::IsNullOrWhiteSpace($candidate)) { $candidate = [string](Get-ObjectValue -Object $signal -Name "category") }
     if ([string]::IsNullOrWhiteSpace($candidate)) { $candidate = [string](Get-ObjectValue -Object $signal -Name "title") }
-    if ([string]::IsNullOrWhiteSpace($candidate)) { continue }
-    $candidateKey = Get-NormalizedRecordTitleKey -Title $candidate
-    if ([string]::IsNullOrWhiteSpace($candidateKey)) { $candidateKey = Get-NormalizedClassificationLabel -Category $candidate }
+    $candidateKey = Get-SecondaryDevelopmentKey $candidate
     if ([string]::IsNullOrWhiteSpace($candidateKey) -or $seen.ContainsKey($candidateKey)) { continue }
-    $matchingEvidenceRows = @($evidenceRows | Where-Object {
-        $rowCandidate = [string](Get-ObjectValue -Object $_ -Name "candidate_narrative")
-        $rowCandidateKey = Get-NormalizedRecordTitleKey -Title $rowCandidate
-        if ([string]::IsNullOrWhiteSpace($rowCandidateKey)) { $rowCandidateKey = Get-NormalizedClassificationLabel -Category $rowCandidate }
-        $rowCandidate -eq $candidate -or ($rowCandidateKey -and $rowCandidateKey -eq $candidateKey)
-      })
-    $label = Get-SecondaryDevelopmentEvidenceLabel -Rows @($matchingEvidenceRows) -CandidateRow $signal -Lane "Emerging Signal"
-    $sourceText = Get-SecondaryDevelopmentSourceText -Rows @($matchingEvidenceRows) -CandidateRow $signal
-    $detail = Get-SecondaryDevelopmentDetailText -Rows @($matchingEvidenceRows) -Signal $signal -Lane "Emerging Signal"
+    $matchingEvidenceRows = @(Get-SecondaryDevelopmentEvidenceRows -EvidenceRows @($evidenceRows) -Candidate $candidate)
     $seen[$candidateKey] = $true
     $visibleDevelopmentCount++
-    $lines.Add("- **$candidate** (Emerging Signal, $label): $sourceText - $detail")
+    Add-SecondaryDevelopmentMarkdownLine -Lines $lines -Candidate $candidate -Lane "Emerging Signal" -EvidenceRows @($matchingEvidenceRows) -CandidateRow $signal -Signal $signal
   }
 
-  $secondaryMonitoringRows = @($evidenceRows | Sort-Object @{ Expression = { [double](Get-ObjectNumber -Object $_ -Names @("relevance_score")) }; Descending = $true })
-  foreach ($row in @($secondaryMonitoringRows)) {
+  foreach ($row in @($evidenceRows | Sort-Object @{ Expression = { [double](Get-ObjectNumber -Object $_ -Names @("relevance_score")) }; Descending = $true })) {
     if ($visibleDevelopmentCount -ge $maxDevelopments) { break }
-    $lane = Normalize-NarrativeLane ([string](Get-ObjectValue -Object $row -Name "final_lane"))
     $candidate = [string](Get-ObjectValue -Object $row -Name "candidate_narrative")
-    $title = [string](Get-ObjectValue -Object $row -Name "article_title")
-    if ([string]::IsNullOrWhiteSpace($candidate)) { $candidate = $title }
-    if ([string]::IsNullOrWhiteSpace($candidate)) { continue }
-    $candidateKey = Get-NormalizedRecordTitleKey -Title $candidate
-    if ([string]::IsNullOrWhiteSpace($candidateKey)) { $candidateKey = Get-NormalizedClassificationLabel -Category $candidate }
+    if ([string]::IsNullOrWhiteSpace($candidate)) { $candidate = [string](Get-ObjectValue -Object $row -Name "article_title") }
+    $candidateKey = Get-SecondaryDevelopmentKey $candidate
     if ([string]::IsNullOrWhiteSpace($candidateKey) -or $seen.ContainsKey($candidateKey)) { continue }
-    $matchingEvidenceRows = @($evidenceRows | Where-Object {
-        $rowCandidate = [string](Get-ObjectValue -Object $_ -Name "candidate_narrative")
-        $rowCandidateKey = Get-NormalizedRecordTitleKey -Title $rowCandidate
-        if ([string]::IsNullOrWhiteSpace($rowCandidateKey)) { $rowCandidateKey = Get-NormalizedClassificationLabel -Category $rowCandidate }
-        $rowCandidate -eq $candidate -or ($rowCandidateKey -and $rowCandidateKey -eq $candidateKey)
-      })
+    $lane = Normalize-NarrativeLane ([string](Get-ObjectValue -Object $row -Name "final_lane"))
     if ([string]::IsNullOrWhiteSpace($lane)) { $lane = "Monitoring" }
-    $label = Get-SecondaryDevelopmentEvidenceLabel -Rows @($matchingEvidenceRows) -Lane $lane
-    $sourceText = Get-SecondaryDevelopmentSourceText -Rows @($matchingEvidenceRows)
-    $detail = Get-SecondaryDevelopmentDetailText -Rows @($matchingEvidenceRows) -Lane $lane
+    $matchingEvidenceRows = @(Get-SecondaryDevelopmentEvidenceRows -EvidenceRows @($evidenceRows) -Candidate $candidate)
     $seen[$candidateKey] = $true
     $visibleDevelopmentCount++
-    $lines.Add("- **$candidate** ($lane, $label): $sourceText - $detail")
+    Add-SecondaryDevelopmentMarkdownLine -Lines $lines -Candidate $candidate -Lane $lane -EvidenceRows @($matchingEvidenceRows)
   }
 
   if ($visibleDevelopmentCount -eq 0) {
@@ -11345,6 +11416,7 @@ function New-SecondaryDevelopmentsMarkdown {
 
   return ($lines.ToArray() -join "`n")
 }
+# Appendix rendering is intentionally compact and only uses evidence that survived final filters.
 function Add-CompactAppendix {
   param(
     [string] $Path,
@@ -11353,123 +11425,69 @@ function Add-CompactAppendix {
     [int] $MaxRecords = 20
   )
 
-  if ($Rows.Count -eq 0) {
-    return
-  }
+  if ($Rows.Count -eq 0) { return }
 
-  $lines = New-Object System.Collections.Generic.List[string]
-  $lines.Add("")
-  $lines.Add("---")
-  $lines.Add("")
-  $lines.Add("# 10. Appendix")
-  $lines.Add("")
+  $lines = [System.Collections.Generic.List[string]]::new()
+  foreach ($line in @("", "---", "", "# 10. Appendix", "")) { $lines.Add($line) }
 
   $index = 1
+  $falsePattern = "(?i)^(false|0|no)$"
+  $boilerplateRegex = "(?i)(fox news channel offers|newsletter signup|subscribe to continue|cookie settings|enable javascript|contributed reporting|contributed to this report|is\s+[^.]{0,90}nbc news['']?\s+senior white house correspondent|is nbc news.?s senior white house correspondent|is\s+(?:a|an|the)?\s*[^.]{0,90}\b(correspondent|reporter|editor|producer|writer)\b\s+(for|at|with)\s+(nbc news|cnn|fox news|ap|the associated press|bbc news|reuters)|platforms editor for nbc news|asia digital editor for nbc news|breaking news reporter for nbc news)"
   foreach ($row in $Rows) {
-    if ($MaxRecords -gt 0 -and $index -gt $MaxRecords) {
-      break
-    }
+    if ($MaxRecords -gt 0 -and $index -gt $MaxRecords) { break }
+    if (Test-IsNprRecord -Row $row) { continue }
+    if ((Get-RowValue -Row $row -Name "kept_or_rejected") -match "(?i)rejected") { continue }
+    if ((Get-RowValue -Row $row -Name "used_for_analysis") -match $falsePattern) { continue }
+    if ((Get-RowValue -Row $row -Name "used_in_narrative") -match $falsePattern) { continue }
+    if ((Get-RowValue -Row $row -Name "included_in_appendix") -match $falsePattern) { continue }
+    if ((Get-RowValue -Row $row -Name "exclude_from_narrative") -match "(?i)^(true|1|yes)$") { continue }
+    if (Get-RowValue -Row $row -Name "cluster_reject_reason") { continue }
 
-    if (Test-IsNprRecord -Row $row) {
-      continue
-    }
-    $keptOrRejected = Get-RowValue -Row $row -Name "kept_or_rejected"
-    if ($keptOrRejected -and $keptOrRejected -match "(?i)rejected") {
-      continue
-    }
-    $usedForAnalysis = Get-RowValue -Row $row -Name "used_for_analysis"
-    if ($usedForAnalysis -and $usedForAnalysis -match "(?i)^(false|0|no)$") {
-      continue
-    }
-    $usedInNarrative = Get-RowValue -Row $row -Name "used_in_narrative"
-    if ($usedInNarrative -and $usedInNarrative -match "(?i)^(false|0|no)$") {
-      continue
-    }
-    $includedInAppendix = Get-RowValue -Row $row -Name "included_in_appendix"
-    if ($includedInAppendix -and $includedInAppendix -match "(?i)^(false|0|no)$") {
-      continue
-    }
-    $excludeFromNarrative = Get-RowValue -Row $row -Name "exclude_from_narrative"
-    if ($excludeFromNarrative -and $excludeFromNarrative -match "(?i)^(true|1|yes)$") {
-      continue
-    }
-    $clusterRejectReason = Get-RowValue -Row $row -Name "cluster_reject_reason"
-    if ($clusterRejectReason) {
-      continue
-    }
-    $outlet = Get-RowValue -Row $row -Name "outlet"
-    if (-not $outlet) { $outlet = Get-RowValue -Row $row -Name "source" }
-    if (-not $outlet) { $outlet = Get-RowValue -Row $row -Name "canonical_outlet" }
-    $title = Get-RowValue -Row $row -Name "title"
-    if (-not $title) { $title = Get-RowValue -Row $row -Name "headline" }
-    if (-not $title) {
-      $title = "Untitled source record"
-    }
-    if (Test-PromotionMetadataLeakageTitle -Title $title) {
-      continue
-    }
+    $outlet = Get-FirstRowValue -Row $row -Names @("outlet", "source", "canonical_outlet")
+    $title = Get-FirstRowValue -Row $row -Names @("title", "headline")
+    if (-not $title) { $title = "Untitled source record" }
+    if (Test-PromotionMetadataLeakageTitle -Title $title) { continue }
 
     $accessStatus = Get-RowValue -Row $row -Name "access_status"
     $sourceRole = Get-RowValue -Row $row -Name "source_role"
     $sourceCategory = Get-RowValue -Row $row -Name "source_category"
     $articleCategory = Get-RowValue -Row $row -Name "article_category"
-    if ($articleCategory -match "(?i)^Low-confidence miscellaneous article$") {
-      continue
-    }
-    $categoryConfidence = Get-RowValue -Row $row -Name "article_category_confidence"
-    if (-not $categoryConfidence) { $categoryConfidence = Get-RowValue -Row $row -Name "category_confidence" }
-    if ($categoryConfidence) {
-      try {
-        if ([double]$categoryConfidence -lt 70) {
-          continue
-        }
-      }
-      catch {
-      }
-    }
-    $relevanceScore = Get-RowValue -Row $row -Name "relevance_score"
-    if (-not $relevanceScore) { $relevanceScore = Get-RowValue -Row $row -Name "intelligence_relevance_score" }
-    if (-not $relevanceScore) { $relevanceScore = Get-RowValue -Row $row -Name "news_quality_score" }
+    if ($articleCategory -match "(?i)^Low-confidence miscellaneous article$") { continue }
+
+    $categoryConfidence = Get-FirstRowValue -Row $row -Names @("article_category_confidence", "category_confidence")
+    if ($categoryConfidence) { try { if ([double]$categoryConfidence -lt 70) { continue } } catch {} }
+
+    $relevanceScore = Get-FirstRowValue -Row $row -Names @("relevance_score", "intelligence_relevance_score", "news_quality_score")
     $published = Get-RowValue -Row $row -Name "published_at"
-    $link = Get-RowValue -Row $row -Name "link"
-    if (-not $link) { $link = Get-RowValue -Row $row -Name "url" }
-    $description = Get-RowValue -Row $row -Name "description"
-    if (-not $description) { $description = Get-RowValue -Row $row -Name "excerpt" }
-    $articleText = Get-RowValue -Row $row -Name "article_text"
-    if (-not $articleText) { $articleText = Get-RowValue -Row $row -Name "text" }
+    $link = Get-FirstRowValue -Row $row -Names @("link", "url")
+    $description = Get-FirstRowValue -Row $row -Names @("description", "excerpt")
+    $articleText = Get-FirstRowValue -Row $row -Names @("article_text", "text")
     $excerpt = if ($description) { $description } else { $articleText }
     $cleanExcerpt = Get-CleanEvidenceExcerpt -Title $title -Description $description -ArticleText $articleText -Excerpt $excerpt -MaxChars $ExcerptChars
-    if ([bool]$cleanExcerpt.boilerplate_remaining -or [string]::IsNullOrWhiteSpace([string]$cleanExcerpt.cleaned_excerpt)) {
-      continue
-    }
+    if ([bool]$cleanExcerpt.boilerplate_remaining -or [string]::IsNullOrWhiteSpace([string]$cleanExcerpt.cleaned_excerpt)) { continue }
+
     $excerpt = [string]$cleanExcerpt.cleaned_excerpt
-    $boilerplateRegex = "(?i)(fox news channel offers|newsletter signup|subscribe to continue|cookie settings|enable javascript|contributed reporting|contributed to this report|is\s+[^.]{0,90}nbc news['']?\s+senior white house correspondent|is nbc news.?s senior white house correspondent|is\s+(?:a|an|the)?\s*[^.]{0,90}\b(correspondent|reporter|editor|producer|writer)\b\s+(for|at|with)\s+(nbc news|cnn|fox news|ap|the associated press|bbc news|reuters)|platforms editor for nbc news|asia digital editor for nbc news|breaking news reporter for nbc news)"
-    if ($excerpt -and $excerpt -match $boilerplateRegex) {
-      $excerpt = if ($articleText -and $articleText -notmatch $boilerplateRegex) { $articleText } else { $description }
-    }
-    if (($title, $description, $articleText, $excerpt) -join " " -match $boilerplateRegex -and (-not $excerpt -or $excerpt -match $boilerplateRegex)) {
-      continue
-    }
+    if ($excerpt -and $excerpt -match $boilerplateRegex) { $excerpt = if ($articleText -and $articleText -notmatch $boilerplateRegex) { $articleText } else { $description } }
+    if (($title, $description, $articleText, $excerpt) -join " " -match $boilerplateRegex -and (-not $excerpt -or $excerpt -match $boilerplateRegex)) { continue }
+
     $computedWhyIncluded = Get-AppendixReason -Outlet $outlet -AccessStatus $accessStatus -TopicText (($title, $description, $articleText, $articleCategory) -join " ")
     $whyIncluded = Get-RowValue -Row $row -Name "inclusion_reason"
-    if ((Test-IsStaleNarrativeAppendixReason -Reason $whyIncluded) -or ($whyIncluded -match "(?i)^consumer spending and retail outlook\.?$")) {
-      $whyIncluded = $computedWhyIncluded
-    }
+    if ((Test-IsStaleNarrativeAppendixReason -Reason $whyIncluded) -or ($whyIncluded -match "(?i)^consumer spending and retail outlook\.?$")) { $whyIncluded = $computedWhyIncluded }
 
-    $lines.Add("## $title")
-    $lines.Add("")
-    if ($outlet) { $lines.Add("- Outlet: $outlet") }
-    if ($accessStatus) { $lines.Add("- Access: $(ConvertTo-DisplayValue -Value $accessStatus)") }
-    if ($sourceRole) { $lines.Add("- Role: $(ConvertTo-DisplayValue -Value $sourceRole)") }
-    if ($articleCategory) { $lines.Add("- Category: $articleCategory") }
-    elseif ($sourceCategory) { $lines.Add("- Category: $(ConvertTo-DisplayValue -Value $sourceCategory)") }
-    if ($relevanceScore) { $lines.Add("- Relevance Score: $relevanceScore") }
-    if ($published) { $lines.Add("- Published: $published") }
+    $lines.Add("## $title"); $lines.Add("")
+    foreach ($entry in @(
+        @("Outlet", $outlet),
+        @("Access", $(if ($accessStatus) { ConvertTo-DisplayValue -Value $accessStatus })),
+        @("Role", $(if ($sourceRole) { ConvertTo-DisplayValue -Value $sourceRole })),
+        @("Category", $(if ($articleCategory) { $articleCategory } elseif ($sourceCategory) { ConvertTo-DisplayValue -Value $sourceCategory })),
+        @("Relevance Score", $relevanceScore),
+        @("Published", $published)
+      )) {
+      if ($entry[1]) { $lines.Add("- $($entry[0]): $($entry[1])") }
+    }
     $lines.Add("- Why Included: $whyIncluded")
     if ($link) { $lines.Add("- Link: $link") }
-    if ($excerpt) {
-      $lines.Add("- Excerpt: $excerpt")
-    }
+    if ($excerpt) { $lines.Add("- Excerpt: $excerpt") }
     $lines.Add("")
     $index++
   }
@@ -11562,6 +11580,7 @@ $archiveRunPath = Join-Path -Path (Join-Path -Path $ArchiveDirectory -ChildPath 
 $generatedFiles = New-Object System.Collections.Generic.List[string]
 $articleCsvs = New-Object System.Collections.Generic.List[string]
 
+# Current-run archiving gathers generated artifacts when the run succeeds or fails validation.
 function Save-CurrentRunArchive {
   param(
     [string] $Status,
@@ -11666,6 +11685,7 @@ function Save-CurrentRunArchive {
   }
 }
 
+# Main workflow: select the source stack for this run and derive any NewsAPI source IDs.
 $sourceDefinitions = @(Get-SourceDefinitions)
 $sources = @(Select-SourceDefinitions -Definitions $sourceDefinitions)
 
@@ -11675,6 +11695,7 @@ if ($UseNewsApi -and $NewsApiSources.Count -eq 0) {
 
 Write-Host "Enabled source stack: $(([string]::Join(', ', @($sources | Select-Object -ExpandProperty Name))))"
 
+# Scrape source homepages, enrich each discovered URL with article text/metadata, and collect per-source CSV outputs.
 if (-not $NewsApiOnly) {
   foreach ($source in $sources) {
     $homeCsv = "$($source.Slug)_home_$dateStamp.csv"
@@ -11706,6 +11727,7 @@ if (-not $NewsApiOnly) {
   }
 }
 
+# Optional metadata-only NewsAPI pull broadens source visibility without replacing scraped full-text records.
 if ($UseNewsApi) {
   $newsApiCsv = "newsapi_headlines_$dateStamp.csv"
   $generatedFiles.Add($newsApiCsv)
@@ -11732,6 +11754,7 @@ if ($articleCsvs.Count -eq 0) {
   throw $message
 }
 
+# Normalize all source CSVs into one combined row shape before dedupe and quality filtering.
 $combinedRows = New-Object System.Collections.Generic.List[object]
 foreach ($csv in $articleCsvs) {
   foreach ($row in @(Import-Csv -LiteralPath $csv)) {
@@ -11742,6 +11765,7 @@ foreach ($csv in $articleCsvs) {
   }
 }
 
+# First-pass dedupe prevents repeated URLs/headlines from crowding out better evidence.
 $dedupedRows = New-Object System.Collections.Generic.List[object]
 $seenCombined = @{}
 foreach ($row in @($combinedRows.ToArray())) {
@@ -11755,6 +11779,7 @@ foreach ($row in @($combinedRows.ToArray())) {
   $dedupedRows.Add($row)
 }
 
+# Freshness and lightweight quality filters keep stale/low-signal items out before Python analysis.
 $rowsForQuality = @($dedupedRows.ToArray())
 if (-not $AllowStaleArticles) {
   $freshRows = New-Object System.Collections.Generic.List[object]
@@ -11790,6 +11815,7 @@ $generatedFiles.Add($analysisPath)
 $generatedFiles.Add($jsonPath)
 
 $preAiPathForAnalyzer = ""
+# Required pre-AI quality layer: classification, entity extraction, narrative clustering, source density, and debug CSVs.
 if (-not $DisablePythonPreprocessing) {
   $uvCommand = Get-Command uv -ErrorAction SilentlyContinue
   if ($null -eq $uvCommand) {
@@ -11960,6 +11986,7 @@ else {
   }
 }
 
+# news_analyzer.ps1 converts filtered records into structured intelligence JSON for report generation.
 Write-Host "Analyzing combined source data..."
 $analyzerParams = @{
   InputPath = $combinedPath
@@ -12065,6 +12092,7 @@ catch {
   Write-Warning "Could not align appendix with AI-ready records; using quality-filtered combined rows. Details: $($_.Exception.Message)"
 }
 
+# Ollama generates only the prose body; deterministic PowerShell sections are merged afterward.
 Write-Host "Creating final report..."
 $debugArtifacts = @(
   $aiBodyPath,
@@ -12153,6 +12181,7 @@ catch {
   throw $message
 }
 
+# Post-AI authority pass: rebuild classifications, lanes, evidence utilization, and promotion state from structured data.
 $analysisJsonForReport = Get-Content -LiteralPath $jsonPath -Raw | ConvertFrom-Json
 $dailyChangeComparison = New-DailyChangeComparison -AnalysisJson $analysisJsonForReport -ReportDate $ReportDate -ArchiveRoot $NewsArchiveDirectory
 $analysisJsonForReport | Add-Member -NotePropertyName "daily_change_comparison" -NotePropertyValue $dailyChangeComparison -Force
@@ -12250,6 +12279,7 @@ if ($UseLocalAi -and -not $AllowPartialReport -and $aiBodyMarkdown -match "(?i)D
   if ($archivePath) { Write-Host "Run archive: $archivePath" }
   throw $message
 }
+# Repair and enrich the AI body before deterministic tables, secondary developments, and appendix are attached.
 $aiBodyMarkdown = Repair-AiBodyMarkdown -AiMarkdown $aiBodyMarkdown -AnalysisJson $analysisJsonForReport
 $readerFrontMatterBlocks = New-Object System.Collections.Generic.List[string]
 $secondaryDevelopmentsMarkdown = New-SecondaryDevelopmentsMarkdown -AnalysisJson $analysisJsonForReport -ArticleDispositionRows $articleDispositionRows
@@ -12260,6 +12290,7 @@ if ($readerFrontMatterBlocks.Count -gt 0) {
   $aiBodyMarkdown = Insert-MarkdownAfterNumberedSection -Markdown $aiBodyMarkdown -SectionNumber "2" -InsertMarkdown (($readerFrontMatterBlocks.ToArray()) -join "`n`n")
 }
 Set-Content -LiteralPath $aiBodyPath -Value $aiBodyMarkdown -Encoding UTF8
+# Source density, behavior comparisons, topic/entity tables, and trace maps are generated programmatically.
 $programmaticTablesMarkdown = New-ProgrammaticTablesMarkdown -AnalysisJson $analysisJsonForReport
 Set-Content -LiteralPath $programmaticTablesPath -Value $programmaticTablesMarkdown -Encoding UTF8
 
@@ -12269,6 +12300,7 @@ Set-Content -LiteralPath $reportMarkdownPath -Value $mergedMarkdown -Encoding UT
 if (Test-Path -LiteralPath $programmaticAppendixPath) {
   Remove-Item -LiteralPath $programmaticAppendixPath -Force -ErrorAction SilentlyContinue
 }
+# Appendix is appended last and only contains evidence that survived final filters.
 Add-CompactAppendix `
   -Path $programmaticAppendixPath `
   -Rows @($appendixRows) `
@@ -12298,6 +12330,7 @@ $finalMarkdown = Remove-RejectedStoryReferences -Markdown $finalMarkdown -Reject
 Set-Content -LiteralPath $reportMarkdownPath -Value $finalMarkdown -Encoding UTF8
 Set-Content -LiteralPath $finalBeforePdfPath -Value $finalMarkdown -Encoding UTF8
 $appendixRecordCount = Get-AppendixRecordCountFromMarkdown -Markdown $finalMarkdown
+# Final validation runs before PDF conversion so partial, contaminated, or prompt-summary reports fail safely.
 $finalReportStats = New-FinalReportStats -AiOutput $aiBodyMarkdown -FinalMarkdown $finalMarkdown -AppendixRecordCount $appendixRecordCount
 $candidatePromotionConsistencyCheck = New-CandidatePromotionConsistencyCheck `
   -AnalysisJson $analysisJsonForReport `
@@ -12359,6 +12392,7 @@ $analysisJsonForReport | ConvertTo-Json -Depth 22 | Set-Content -LiteralPath $js
 $reportQualityScore | ConvertTo-Json -Depth 10 | Set-Content -LiteralPath $reportQualityScorePath -Encoding UTF8
 Write-Host "Report quality score: $($reportQualityScore.overall_score)/100 ($($reportQualityScore.label))"
 
+# The dashboard is written after final validation inputs exist, so it reflects the same state as the report.
 if (-not $NoQualityDashboard) {
   try {
     New-QualityDashboardHtml `
@@ -12387,6 +12421,7 @@ if ($finalReportStats.possible_truncation -and -not $AllowPartialReport) {
   throw "Final report validation failed before PDF conversion: $missingText. Debug files remain in the project root for this failed run. Rerun with -AllowPartialReport only if you intentionally want a partial PDF."
 }
 
+# PDF/HTML conversion happens only after the final Markdown passes validation unless partial output is explicitly allowed.
 Write-Host "Converting final report to PDF..."
 try {
   & .\Convert-MarkdownReport.ps1 `
@@ -12403,9 +12438,11 @@ catch {
   throw $message
 }
 
+# Successful runs archive the exact artifacts needed to inspect or reproduce the report later.
 $archivePath = Save-CurrentRunArchive -Status "success" -ErrorMessage ""
 if ($archivePath) { Write-Host "Run archive: $archivePath" }
 
+# NewsArchive stores behavior-engine inputs so historical baselines improve over time.
 if (-not $NoBehaviorArchive) {
   try {
     $newsArchivePath = Save-NewsArchive `
@@ -12419,6 +12456,7 @@ if (-not $NoBehaviorArchive) {
   }
 }
 
+# Cleanup removes transient root-level artifacts by default while preserving final reports and selected debug/archive outputs.
 if (-not $KeepIntermediate) {
   foreach ($path in @($generatedFiles.ToArray())) {
     if (Test-Path -LiteralPath $path) {

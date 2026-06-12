@@ -6,6 +6,7 @@ import re
 from dataclasses import dataclass, field
 
 
+# Historical source grouping mirrors the daily report source groups for consistent comparisons.
 SOURCE_GROUPS: tuple[tuple[tuple[str, ...], str], ...] = (
     (("AP News", "Associated Press", "Reuters"), "wire_institutional"),
     (("CNN", "NBC News"), "us_mainstream"),
@@ -27,6 +28,7 @@ SOURCE_GROUP_ORDER = (
     "other",
 )
 
+# Historical frame rules measure emphasis over time without left/right or motive labels.
 FRAME_RULES: dict[str, tuple[str, ...]] = {
     "Security": (
         "national security",
@@ -252,6 +254,7 @@ class FrameProfile:
     evidence_terms: list[str] = field(default_factory=list)
 
 
+# Source normalization keeps aliases from splitting the same outlet across profiles.
 def canonical_source(value: str) -> str:
     text = (value or "").lower()
     mapping = (
@@ -307,6 +310,7 @@ def _count_terms(text: str, terms: tuple[str, ...]) -> tuple[int, list[str]]:
     return score, found
 
 
+# Frame classification is reused by the 30/90-day behavior metrics.
 def classify_frames(text: str) -> FrameProfile:
     scored: list[tuple[int, str, list[str]]] = []
     for frame, terms in FRAME_RULES.items():

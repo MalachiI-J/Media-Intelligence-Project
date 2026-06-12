@@ -8,6 +8,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 
+# Source groups let the report compare outlet families without inventing ideological labels.
 SOURCE_GROUPS: tuple[tuple[tuple[str, ...], str], ...] = (
     (("Reuters", "AP News"), "AP/Reuters"),
     (("CNN", "NBC News"), "CNN/NBC"),
@@ -27,6 +28,7 @@ SOURCE_GROUP_ORDER = (
     "Other",
 )
 
+# Frame rules are observable emphasis categories, not claims about outlet motive.
 FRAME_RULES: dict[str, tuple[str, ...]] = {
     "Security": (
         "national security",
@@ -206,6 +208,7 @@ FRAME_RULES: dict[str, tuple[str, ...]] = {
 }
 
 
+# FrameResult carries both the assigned frame and evidence terms for transparency/debugging.
 @dataclass
 class FrameResult:
     frames: list[str] = field(default_factory=list)
@@ -228,6 +231,7 @@ def _count_terms(text: str, terms: tuple[str, ...]) -> tuple[int, list[str]]:
     return score, found
 
 
+# Article-level frame classification powers cross-source narrative analysis.
 def classify_frames(text: str) -> FrameResult:
     text = text or ""
     scored: list[tuple[int, str, list[str]]] = []
@@ -350,6 +354,7 @@ def shared_facts(records: list[Any], limit: int = 4) -> list[str]:
     return facts
 
 
+# Story-level framing aggregates represented source groups only; missing groups are not invented.
 def source_group_framing(records: list[Any]) -> list[dict[str, Any]]:
     rows: list[dict[str, Any]] = []
     for group in SOURCE_GROUP_ORDER:
