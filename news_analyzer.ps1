@@ -1,3 +1,11 @@
+﻿<#
+Builds the structured intelligence analysis JSON used by the daily report.
+
+This script receives the filtered combined CSV plus optional Python pre-AI JSON,
+then turns article records into topics, narratives, entities, source framing,
+historical trend context, and appendix-ready structures. It is the main bridge
+between raw evidence and the final report renderer.
+#>
 [CmdletBinding()]
 param(
   [Parameter(Mandatory = $true, Position = 0)]
@@ -33,6 +41,7 @@ if ($PreAiJsonPath) {
   }
 }
 
+# Keyword, sentiment, framing, and entity dictionaries used by the lightweight PowerShell analyzer.
 $stopWords = @(
   "about", "after", "again", "against", "also", "amid", "among", "and", "are", "because",
   "been", "before", "being", "but", "can", "could", "did", "does", "for", "from",
@@ -199,6 +208,7 @@ $boilerplatePatterns = @(
 
 $lowValueFillerPattern = "(?i)\b(facelift|girlfriend|tiktok|celebrity|hollywood|viral|royal family|country star|ufo|alien|extraterrestrial|portnoy|barstool|media personality|podcast|tv host|influencer|bikini|wedding|divorce|makeup|fashion|actor|actress|singer|shark attack|shark attacks|tattoo|tattoo controversy|route 66|drag queen story hour|lara croft|rifle post|instagram post|social media post|ferrari|road trip|travel guide|tourist|tourism|wellness|gift ideas|shopping|coupon|deals|affiliate|weight loss|diet hack|skincare|beauty routine|workout routine|recipe|horoscope|paul mccartney|album interview|french cheese|cheese influencer|cruise ship|world cup influencer|arsenal fan|comedy interview|spelling bee|national spelling bee|bee winner|lucian freud|art auction|painting auction|bodybuilding|performance-enhancing|performance enhancing|peds?|steroid|apartment explosion|minor explosion|local explosion)\b"
 
+# StrictMode-safe record access helpers for mixed CSV/JSON objects.
 function Get-RecordValue {
   param(
     [object] $Row,
@@ -233,6 +243,7 @@ function Get-NumericRecordValue {
   }
 }
 
+# Boilerplate cleanup protects downstream summaries and appendix excerpts from publisher/author filler.
 function Test-BoilerplateText {
   param([AllowNull()][string] $Text)
 
@@ -382,6 +393,7 @@ function Get-CompactText {
   return $clean
 }
 
+# Boilerplate cleanup protects downstream summaries and appendix excerpts from publisher/author filler.
 function Test-BoilerplateText {
   param([string] $Text)
 
@@ -389,7 +401,7 @@ function Test-BoilerplateText {
     return $false
   }
 
-  return ($Text -match "(?i)(fox news channel offers|newsletter signup|subscribe to continue|cookie settings|enable javascript|contributed reporting|contributed to this report|is\s+[^.]{0,90}nbc news[’']?\s+senior white house correspondent|is nbc news.?s senior white house correspondent|is\s+(?:a|an|the)?\s*[^.]{0,90}\b(correspondent|reporter|editor|producer|writer)\b\s+(for|at|with)\s+(nbc news|cnn|fox news|ap|the associated press|bbc news|reuters)|platforms editor for nbc news|asia digital editor for nbc news|breaking news reporter for nbc news)")
+  return ($Text -match "(?i)(fox news channel offers|newsletter signup|subscribe to continue|cookie settings|enable javascript|contributed reporting|contributed to this report|is\s+[^.]{0,90}nbc news\W?s?\s+senior white house correspondent|is nbc news.?s senior white house correspondent|is\s+(?:a|an|the)?\s*[^.]{0,90}\b(correspondent|reporter|editor|producer|writer)\b\s+(for|at|with)\s+(nbc news|cnn|fox news|ap|the associated press|bbc news|reuters)|platforms editor for nbc news|asia digital editor for nbc news|breaking news reporter for nbc news)")
 }
 
 function Get-CleanBriefExcerpt {
@@ -416,6 +428,7 @@ function Get-CleanBriefExcerpt {
   return Get-CompactText -Text $title -MaxChars $MaxChars
 }
 
+# Category profiling assigns intelligence labels with confidence and fallback protection.
 function Get-ArticleCategoryProfile {
   param(
     [string] $Text,
@@ -923,6 +936,7 @@ function Get-RecordWeight {
   return [Math]::Round($weight, 2)
 }
 
+# Hard-news scoring ranks articles before narrative clustering and report selection.
 function Get-HardNewsScore {
   param(
     [string] $Text,
@@ -1031,6 +1045,7 @@ function Get-TopicScores {
   return $scores
 }
 
+# Topic helpers map article text into major intelligence domains and topic hierarchies.
 function Get-TopicResult {
   param(
     [string[]] $Tokens,
@@ -1146,6 +1161,7 @@ function Get-EntityCategory {
   return "Other"
 }
 
+# Entity extraction supports narrative matching, topic intelligence, and source overlap checks.
 function Get-EntitiesFromText {
   param([string] $Text)
 
@@ -1205,6 +1221,7 @@ function Get-SourceGroupName {
   return "Other"
 }
 
+# Framing helpers classify how an outlet emphasizes security, diplomacy, economics, law, and humanitarian impact.
 function Get-FrameProfile {
   param([string] $Text)
 
@@ -1438,6 +1455,7 @@ function Get-FramingCoverageGaps {
   return @($gaps.ToArray() | Select-Object -First 5)
 }
 
+# Record model creation normalizes every article into the shape consumed by clustering and report JSON.
 function New-RecordModel {
   param(
     [object] $Row,

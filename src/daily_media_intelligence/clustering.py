@@ -16,6 +16,7 @@ from .entities import entity_counts
 from .framing import coverage_gaps, frame_counts, framing_intensity, narrative_ownership, shared_facts, source_group_framing
 
 
+# Embedding model and outlet order define the preferred semantic clustering path and stable source displays.
 DEFAULT_MODEL = "sentence-transformers/all-MiniLM-L6-v2"
 
 BROAD_ENTITY_TERMS = {
@@ -100,6 +101,7 @@ class Cluster:
     name_evidence_terms: list[str] = field(default_factory=list)
 
 
+# Topic classification provides a cheap keyword layer before semantic clustering.
 def classify_topics(text: str) -> list[str]:
     lower = text.lower()
     scored: list[tuple[int, str]] = []
@@ -152,6 +154,7 @@ def narrative_domain(text: str, topics: list[str]) -> str:
     return topics[0] if topics else "General news"
 
 
+# Embedding builder uses sentence-transformers when available and TF-IDF fallback otherwise.
 def build_embeddings(texts: list[str], model_name: str, allow_model_download: bool) -> tuple[np.ndarray, str]:
     if not texts:
         return np.zeros((0, 0)), "none"
@@ -182,6 +185,7 @@ def entity_texts(record: Any, labels: set[str] | None = None) -> set[str]:
     return values
 
 
+# Cluster compatibility checks keep unrelated records out of the same narrative.
 def cluster_match_evidence(record: Any, cluster_records: list[Any], similarity: float, threshold: float = 0.50) -> dict[str, Any]:
     cluster_entities = set().union(*(entity_texts(item) for item in cluster_records)) if cluster_records else set()
     record_entities = entity_texts(record)
@@ -293,6 +297,7 @@ def cluster_records(records: list[Any], embeddings: np.ndarray, threshold: float
     return [[records[index] for index in cluster] for cluster in clusters]
 
 
+# Source-density calculations are deterministic so the report does not ask AI to estimate coverage.
 def coverage_density(records: list[Any]) -> dict[str, dict[str, float]]:
     density: dict[str, dict[str, float]] = {}
     for outlet in OUTLET_ORDER + tuple(sorted({record.source for record in records} - set(OUTLET_ORDER))):
@@ -383,6 +388,7 @@ def headline_fallback_name(records: list[Any]) -> tuple[str, str, list[str]]:
     return naming_result(title or "Validated Narrative Signal", "headline_fallback", "top headline")
 
 
+# Narrative naming prefers specific evidence-backed titles over generic category labels.
 def cluster_name_profile(records: list[Any]) -> tuple[str, str, list[str]]:
     text = cluster_evidence_text(records)
 

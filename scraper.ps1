@@ -1,3 +1,10 @@
+﻿<#
+Generic homepage/link scraper used by the daily pipeline and single-site tool.
+
+It downloads one or more pages, extracts links and optional custom fields, then
+exports a lightweight CSV/JSON list that article_fetcher.ps1 can enrich with
+full article text.
+#>
 [CmdletBinding()]
 param(
     [Parameter(Position = 0)]
@@ -20,6 +27,7 @@ param(
 Set-StrictMode -Version Latest
 $ErrorActionPreference = "Stop"
 
+# Text and field helpers normalize HTML fragments into compact readable values.
 function ConvertTo-PlainText {
     param([AllowNull()][string] $Html)
 
@@ -72,6 +80,7 @@ function ConvertFrom-FieldSpec {
     }
 }
 
+# Input URL helpers support direct URLs or files containing URL lists.
 function Get-InputUrls {
     param(
         [string[]] $DirectUrls,
@@ -103,6 +112,7 @@ function Get-InputUrls {
     return @($uniqueUrls)
 }
 
+# Link resolution turns relative homepage URLs into absolute article URLs.
 function Resolve-Link {
     param(
         [string] $BaseUrl,
@@ -121,6 +131,7 @@ function Resolve-Link {
     }
 }
 
+# HTTP wrapper centralizes timeout, user-agent, and basic download failures.
 function Invoke-HttpGetContent {
     param(
         [string] $Url,
@@ -254,6 +265,7 @@ function Get-OutputFormat {
     return "Json"
 }
 
+# Main execution: scrape each page, collect default/custom rows, and export the requested format.
 $urls = @(Get-InputUrls -DirectUrls $Url -Path $InputFile)
 $fieldSpecs = @($Field | ForEach-Object { ConvertFrom-FieldSpec $_ })
 $rows = New-Object System.Collections.Generic.List[object]

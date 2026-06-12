@@ -28,6 +28,7 @@ from .metrics import (
 )
 
 
+# CLI helpers normalize PowerShell-friendly true/false strings and small output files.
 def parse_bool(value: str | bool | None) -> bool:
     if isinstance(value, bool):
         return value
@@ -45,6 +46,7 @@ def write_text(path: Path, text: str) -> None:
     path.write_text(text, encoding="utf-8")
 
 
+# Optional dashboard gives a quick visual summary of historical source behavior profiles.
 def render_dashboard(profiles: dict[str, Any], output_path: Path) -> None:
     rows = []
     for source, profile in sorted(profiles.items()):
@@ -85,6 +87,7 @@ def render_dashboard(profiles: dict[str, Any], output_path: Path) -> None:
     write_text(output_path, html)
 
 
+# CLI arguments support archive analysis, explicit files, optional research output, and daily comparison mode.
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(
         prog="media-behavior-engine",
@@ -131,6 +134,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     return args
 
 
+# Output builder computes all historical behavior artifacts from the loaded archive records.
 def build_outputs(args: argparse.Namespace) -> dict[str, Path]:
     output_dir = Path(args.output_dir)
     ensure_dir(output_dir)
@@ -227,6 +231,7 @@ def build_outputs(args: argparse.Namespace) -> dict[str, Path]:
     return written
 
 
+# Entry point used by the pyproject script: uv run media-behavior-engine.
 def main(argv: list[str] | None = None) -> None:
     args = parse_args(argv)
     written = build_outputs(args)

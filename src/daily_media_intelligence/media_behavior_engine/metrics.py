@@ -17,6 +17,7 @@ from .frames import FRAME_RULES, SOURCE_GROUP_ORDER, canonical_source, classify_
 from .io import BehaviorRecord, clean_text
 
 
+# Simple lexicons support cautious entity-sentiment counts when sample size is sufficient.
 POSITIVE_TERMS = {
     "win",
     "wins",
@@ -73,6 +74,7 @@ def weighted_total(records: list[BehaviorRecord]) -> float:
     return round(sum(max(0.0, record.content_weight or 0.0) for record in records), 4)
 
 
+# Frame distributions are weighted by content quality so metadata-only records count lightly.
 def frame_distribution(records: list[BehaviorRecord]) -> tuple[dict[str, float], dict[str, float], dict[str, int]]:
     weighted_counts: Counter[str] = Counter()
     article_counts: Counter[str] = Counter()
@@ -90,6 +92,7 @@ def frame_distribution(records: list[BehaviorRecord]) -> tuple[dict[str, float],
     return percentages, dict(weighted_counts), dict(article_counts)
 
 
+# Source emphasis profiles answer what each source consistently emphasizes over the archive window.
 def source_emphasis_profiles(records: list[BehaviorRecord]) -> tuple[dict[str, Any], list[dict[str, Any]]]:
     profiles: dict[str, Any] = {}
     rows: list[dict[str, Any]] = []
@@ -168,6 +171,7 @@ def coverage_intensity(records: list[BehaviorRecord]) -> list[dict[str, Any]]:
     return rows
 
 
+# Underrepresentation metrics describe available-data gaps without claiming intentional omission.
 def omission_patterns(records: list[BehaviorRecord], min_story_source_groups: int) -> list[dict[str, Any]]:
     grouped: dict[str, list[BehaviorRecord]] = defaultdict(list)
     for record in records:
@@ -214,6 +218,7 @@ def score_sentiment(text: str) -> str:
     return "neutral"
 
 
+# Entity sentiment uses nearby sentence windows and minimum sample sizes to avoid overclaiming.
 def entity_sentiment_profiles(records: list[BehaviorRecord], min_mentions: int) -> dict[str, Any]:
     counts: dict[str, dict[str, Counter[str]]] = defaultdict(lambda: defaultdict(Counter))
     mentions: dict[tuple[str, str], int] = Counter()
@@ -264,6 +269,7 @@ def vector_for_source(source: str, records: list[BehaviorRecord], vocabulary: li
     return [value / norm for value in vector]
 
 
+# Source similarity compares observable topic/frame/entity overlap, not ideology.
 def source_similarity_matrix(records: list[BehaviorRecord]) -> list[dict[str, Any]]:
     sources = sorted({record.source for record in records})
     vocabulary = [f"frame:{frame}" for frame in FRAME_RULES]
@@ -322,6 +328,7 @@ def source_similarity_matrix(records: list[BehaviorRecord]) -> list[dict[str, An
     return rows
 
 
+# Baselines summarize each source so daily reports can spot normal versus unusual framing.
 def historical_framing_baselines(records: list[BehaviorRecord], lookback_days: int) -> dict[str, Any]:
     by_source: dict[str, list[BehaviorRecord]] = defaultdict(list)
     for record in records:
@@ -419,6 +426,7 @@ def distribution_from_today(today: dict[str, Any]) -> dict[str, dict[str, float]
     return output
 
 
+# Daily comparison turns today-vs-baseline differences into report-ready interpretations.
 def compare_today_to_baseline(today_json: dict[str, Any], baseline_json: dict[str, Any]) -> dict[str, Any]:
     today_profiles = distribution_from_today(today_json)
     baseline_profiles = baseline_json.get("source_profiles", {})

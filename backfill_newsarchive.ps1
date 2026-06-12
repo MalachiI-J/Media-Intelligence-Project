@@ -1,3 +1,10 @@
+﻿<#
+Backfills NewsArchive inputs for the historical media behavior engine.
+
+The script walks backward from a start date, pulls NewsAPI metadata for each day,
+normalizes/deduplicates it, and stores daily archive folders that can later be
+used to build 30/90-day source behavior baselines.
+#>
 [CmdletBinding()]
 param(
   [datetime] $StartDate = (Get-Date).Date.AddDays(-1),
@@ -47,6 +54,7 @@ function Ensure-Directory {
   }
 }
 
+# Path guards keep backfill writes inside the intended archive/output directories.
 function Assert-WorkspacePath {
   param([string] $Path)
 
@@ -60,6 +68,7 @@ function Assert-WorkspacePath {
   }
 }
 
+# Deduplication keys prevent repeated archived metadata rows for the same URL/title/source.
 function Get-RowKey {
   param([object] $Row)
 
@@ -106,6 +115,7 @@ function Import-CsvIfPresent {
   }
 }
 
+# Retry wrapper handles transient NewsAPI failures and reports hard quota/window limits clearly.
 function Invoke-NewsApiFetchWithRetry {
   param(
     [string] $OutputPath,
@@ -173,6 +183,7 @@ if (-not (Get-Command uv -ErrorAction SilentlyContinue)) {
 }
 
 Ensure-Directory $OutputDirectory
+# Main execution: loop day-by-day, fetch metadata pages, archive results, and write a backfill summary.
 $summaryRows = New-Object System.Collections.Generic.List[object]
 $hitHistoricalLimit = $false
 

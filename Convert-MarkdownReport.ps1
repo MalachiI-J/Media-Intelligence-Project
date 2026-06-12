@@ -1,4 +1,4 @@
-<#
+﻿<#
 .SYNOPSIS
 Converts an Ollama-formatted Markdown news report into a polished HTML/PDF report.
 
@@ -11,6 +11,10 @@ Converts an Ollama-formatted Markdown news report into a polished HTML/PDF repor
 
 .EXAMPLE
 .\Convert-MarkdownReport.ps1 -ReportDate "2026-05-27"
+Implementation map:
+- Resolve the markdown input and output filenames.
+- Convert markdown headings, lists, tables, links, and emphasis into report HTML.
+- Apply print-focused CSS and use Microsoft Edge headless mode for PDF export.
 #>
 [CmdletBinding()]
 param(
@@ -53,6 +57,7 @@ if (-not $OutputDirectory) {
     $OutputDirectory = Join-Path -Path $scriptRoot -ChildPath "Reports"
 }
 
+# Input resolution helpers find the requested Markdown report by explicit path, date, or newest file.
 function Resolve-InputFile {
     param([string]$Path)
 
@@ -142,6 +147,7 @@ function ConvertTo-FileUri {
     return ([System.Uri]$fullPath).AbsoluteUri
 }
 
+# Text cleanup repairs common encoding artifacts before Markdown becomes HTML.
 function Repair-CommonMojibake {
     param([string]$Text)
 
@@ -175,6 +181,7 @@ function Repair-CommonMojibake {
     return $fixed
 }
 
+# Markdown conversion helpers cover the subset of Markdown used by generated reports.
 function Convert-InlineMarkdown {
     param([string]$Text)
 
@@ -437,6 +444,7 @@ function Convert-MarkdownToHtml {
     return ($html -join "`n")
 }
 
+# Report CSS controls PDF readability, table wrapping, pagination, and print layout.
 function Get-ReportCss {
     return @"
 @page {
@@ -638,6 +646,7 @@ $BodyHtml
 "@
 }
 
+# PDF export uses headless Microsoft Edge so no extra PDF dependency is required.
 function Export-PdfWithEdge {
     param(
         [string]$HtmlPath,
@@ -702,6 +711,7 @@ function Open-ReportPdf {
     }
 }
 
+# Main execution: resolve input, render HTML, optionally export PDF, and open the final artifact.
 $inputFile = Resolve-ReportInput -Path $InputPath -Directory $SourceDirectory -Date $ReportDate
 $inputItem = Get-Item -LiteralPath $inputFile
 

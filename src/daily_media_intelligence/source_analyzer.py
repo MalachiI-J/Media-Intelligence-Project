@@ -10,6 +10,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 
 
+# Pipeline stage names document the intended end-to-end flow for future Python migration work.
 PIPELINE_STAGES = (
     "deduplicate",
     "entity_extraction",
@@ -21,6 +22,7 @@ PIPELINE_STAGES = (
 )
 
 
+# SourceRecord is a minimal placeholder model for future source-level analysis helpers.
 @dataclass(frozen=True)
 class SourceRecord:
     """Minimal record shape shared by future Python analyzers."""

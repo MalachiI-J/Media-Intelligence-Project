@@ -1,3 +1,9 @@
+"""Regression tests for the Python pre-AI quality layer.
+
+These tests focus on the defects most likely to degrade reports: weak story
+filtering, bad category labels, source-mix imbalance, narrative assembly leaks,
+and generic narrative names.
+"""
 from __future__ import annotations
 
 import csv
@@ -12,6 +18,7 @@ from daily_media_intelligence.pre_ai_analyzer import build_output, main as pre_a
 from daily_media_intelligence.relevance import validate_category
 
 
+# Fixtures are intentionally small but cover the failure modes that used to leak into reports.
 FIXTURE = Path(__file__).parent / "fixtures" / "pre_ai_quality_fixture.csv"
 
 
@@ -236,6 +243,7 @@ def _write_narrative_identity_fixture(path: Path) -> None:
         writer.writerows(rows)
 
 
+# Regression tests protect filtering, source mix balancing, narrative assembly, and identity naming.
 class PreAiQualityRegressionTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls) -> None:
