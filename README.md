@@ -111,6 +111,36 @@ To skip automatic trend refresh during a daily run:
 .\daily_free_news.ps1 -Profile Medium -UseNewsApi -UseLocalAi -NoQualityTrends
 ```
 
+
+## Source Health Monitor
+
+Successful daily runs automatically write a per-source health dashboard:
+
+```text
+NewsReports\source_health_YYYY-MM-DD.html
+NewsReports\source_health_YYYY-MM-DD.json
+```
+
+This monitor explains upstream source quality before the report is generated. It tracks collected records, full-text vs metadata-only rate, rejection rate, boilerplate indicators, average relevance, average category confidence, and how much each source contributed to narratives/framing/appendix evidence. Status labels are `Healthy`, `Degraded`, `Failing`, or `No Output`.
+
+Manual refresh from an archived run:
+
+```powershell
+.\source_health_monitor.ps1 `
+  -ReportDate "2026-06-15" `
+  -ReportsDirectory .\NewsReports `
+  -CombinedCsv .\NewsArchive\2026-06-15\combined_articles_2026-06-15.csv `
+  -QualityDebugCsv .\NewsArchive\2026-06-15\quality_debug_2026-06-15.csv
+```
+
+To skip automatic source-health generation during a daily run:
+
+```powershell
+.\daily_free_news.ps1 -Profile Medium -UseNewsApi -UseLocalAi -NoSourceHealth
+```
+
+Source health measures observed scrape/output quality. It does not evaluate outlet ideology, motive, or political orientation.
+
 ## Quality Regression Tests
 
 Run these before committing bigger changes. They do not scrape live sites or call Ollama.

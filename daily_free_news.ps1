@@ -70,6 +70,7 @@ param(
   [switch] $DisableBehaviorBaseline,
   [switch] $NoQualityDashboard,
   [switch] $NoQualityTrends,
+  [switch] $NoSourceHealth,
   [switch] $NoOpen,
   [switch] $KeepIntermediate,
   [switch] $KeepDebugFiles,
@@ -11774,6 +11775,8 @@ $runHealthSummaryJsonPath = Join-Path -Path $ReportsDirectory -ChildPath "run_he
 $runHealthSummaryTextPath = Join-Path -Path $ReportsDirectory -ChildPath "run_health_summary_$dateStamp.txt"
 $runQualityTrendsJsonPath = Join-Path -Path $ReportsDirectory -ChildPath "run_quality_trends.json"
 $runQualityTrendsHtmlPath = Join-Path -Path $ReportsDirectory -ChildPath "run_quality_trends.html"
+$sourceHealthJsonPath = Join-Path -Path $ReportsDirectory -ChildPath "source_health_$dateStamp.json"
+$sourceHealthHtmlPath = Join-Path -Path $ReportsDirectory -ChildPath "source_health_$dateStamp.html"
 $aiBodyPath = "daily_news_ai_body_$dateStamp.md"
 $aiPromptDebugPath = "ai_prompt_final_$dateStamp.txt"
 $aiInputDebugPath = "ai_input_final_$dateStamp.json"
@@ -12748,6 +12751,32 @@ $runHealthSummary = New-RunHealthSummary `
   -UseLocalAi ([bool]$UseLocalAi) `
   -BehaviorBaselineRefreshed ([bool]$behaviorBaselineRefreshed)
 
+if (-not $NoSourceHealth) {
+  $sourceHealthScript = Join-Path -Path $scriptRoot -ChildPath "source_health_monitor.ps1"
+  if (Test-Path -LiteralPath $sourceHealthScript -PathType Leaf) {
+    try {
+      $expectedSourceNames = @($sources | ForEach-Object { $_.Name })
+      & $sourceHealthScript `
+        -ReportDate $ReportDate `
+        -ReportsDirectory $ReportsDirectory `
+        -CombinedCsv $combinedPath `
+        -QualityDebugCsv $qualityDebugCsvPath `
+        -SourceCsvPaths @($articleCsvs.ToArray()) `
+        -ExpectedSources $expectedSourceNames `
+        -OutputJson $sourceHealthJsonPath `
+        -OutputHtml $sourceHealthHtmlPath `
+        -Quiet
+      Write-Host "Source health dashboard: $sourceHealthHtmlPath"
+    }
+    catch {
+      Write-Warning "Could not create source health dashboard: $($_.Exception.Message)"
+    }
+  }
+  else {
+    Write-Warning "Source health monitor script not found: $sourceHealthScript"
+  }
+}
+
 Write-RunHealthSummary `
   -Summary $runHealthSummary `
   -JsonPath $runHealthSummaryJsonPath `
@@ -12804,6 +12833,9 @@ if (-not $NoQualityDashboard -and (Test-Path -LiteralPath $qualityDashboardPath 
 }
 if (Test-Path -LiteralPath $runHealthSummaryTextPath -PathType Leaf) {
   Write-Host "Run health summary: $runHealthSummaryTextPath"
+}
+if (-not $NoSourceHealth -and (Test-Path -LiteralPath $sourceHealthHtmlPath -PathType Leaf)) {
+  Write-Host "Source health dashboard: $sourceHealthHtmlPath"
 }
 if (-not $NoQualityTrends -and (Test-Path -LiteralPath $runQualityTrendsHtmlPath -PathType Leaf)) {
   Write-Host "Run quality trends: $runQualityTrendsHtmlPath"
