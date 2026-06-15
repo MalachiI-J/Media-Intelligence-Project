@@ -69,6 +69,7 @@ param(
   [switch] $NoBehaviorArchive,
   [switch] $DisableBehaviorBaseline,
   [switch] $NoQualityDashboard,
+  [switch] $NoQualityTrends,
   [switch] $NoOpen,
   [switch] $KeepIntermediate,
   [switch] $KeepDebugFiles,
@@ -11771,6 +11772,8 @@ $qualityDashboardPath = Join-Path -Path $ReportsDirectory -ChildPath "quality_da
 $reportQualityScorePath = Join-Path -Path $ReportsDirectory -ChildPath "report_quality_score_$dateStamp.json"
 $runHealthSummaryJsonPath = Join-Path -Path $ReportsDirectory -ChildPath "run_health_summary_$dateStamp.json"
 $runHealthSummaryTextPath = Join-Path -Path $ReportsDirectory -ChildPath "run_health_summary_$dateStamp.txt"
+$runQualityTrendsJsonPath = Join-Path -Path $ReportsDirectory -ChildPath "run_quality_trends.json"
+$runQualityTrendsHtmlPath = Join-Path -Path $ReportsDirectory -ChildPath "run_quality_trends.html"
 $aiBodyPath = "daily_news_ai_body_$dateStamp.md"
 $aiPromptDebugPath = "ai_prompt_final_$dateStamp.txt"
 $aiInputDebugPath = "ai_input_final_$dateStamp.json"
@@ -12750,6 +12753,27 @@ Write-RunHealthSummary `
   -JsonPath $runHealthSummaryJsonPath `
   -TextPath $runHealthSummaryTextPath
 
+if (-not $NoQualityTrends) {
+  $trendScript = Join-Path -Path $scriptRoot -ChildPath "run_quality_trends.ps1"
+  if (Test-Path -LiteralPath $trendScript -PathType Leaf) {
+    try {
+      & $trendScript `
+        -ReportsDirectory $ReportsDirectory `
+        -LookbackDays 30 `
+        -OutputJson $runQualityTrendsJsonPath `
+        -OutputHtml $runQualityTrendsHtmlPath `
+        -Quiet
+      Write-Host "Run quality trends refreshed: $runQualityTrendsHtmlPath"
+    }
+    catch {
+      Write-Warning "Could not refresh run quality trends: $($_.Exception.Message)"
+    }
+  }
+  else {
+    Write-Warning "Run quality trends script not found: $trendScript"
+  }
+}
+
 # Cleanup removes transient root-level artifacts by default while preserving final reports and selected debug/archive outputs.
 if (-not $KeepIntermediate) {
   foreach ($path in @($generatedFiles.ToArray())) {
@@ -12780,4 +12804,7 @@ if (-not $NoQualityDashboard -and (Test-Path -LiteralPath $qualityDashboardPath 
 }
 if (Test-Path -LiteralPath $runHealthSummaryTextPath -PathType Leaf) {
   Write-Host "Run health summary: $runHealthSummaryTextPath"
+}
+if (-not $NoQualityTrends -and (Test-Path -LiteralPath $runQualityTrendsHtmlPath -PathType Leaf)) {
+  Write-Host "Run quality trends: $runQualityTrendsHtmlPath"
 }

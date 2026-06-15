@@ -88,6 +88,29 @@ Use this first when something feels off. It shows the report quality score, whet
 
 The text file is the quick human-readable version. The JSON file is easier to compare across runs or attach when debugging.
 
+## Run Quality Trend Monitor
+
+Successful daily runs automatically refresh a compact trend dashboard from recent `NewsReports` artifacts:
+
+```text
+NewsReports\run_quality_trends.html
+NewsReports\run_quality_trends.json
+```
+
+Use this when you want to know why a run scored lower or what is repeatedly holding the dashboard below 90. It tracks quality score movement, recurring watch components, evidence utilization, top/supporting/emerging narrative counts, Ollama output mode, NewsAPI status, and recommended next checks.
+
+Manual refresh command:
+
+```powershell
+.\run_quality_trends.ps1 -ReportsDirectory .\NewsReports -LookbackDays 30
+```
+
+To skip automatic trend refresh during a daily run:
+
+```powershell
+.\daily_free_news.ps1 -Profile Medium -UseNewsApi -UseLocalAi -NoQualityTrends
+```
+
 ## Quality Regression Tests
 
 Run these before committing bigger changes. They do not scrape live sites or call Ollama.
