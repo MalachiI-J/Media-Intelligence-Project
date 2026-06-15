@@ -1,4 +1,4 @@
-﻿<#
+<#
 Daily Media Intelligence pipeline entrypoint.
 
 How this script runs:
@@ -23,6 +23,7 @@ param(
   [switch] $UseNewsApi,
   [switch] $NewsApiOnly,
   [switch] $UseLocalAi,
+  [switch] $SkipLocalAiPreflight,
 
   [string] $OllamaModel = "mistral",
   [int] $MaxArticlesPerSource = 6,
@@ -212,6 +213,94 @@ function Apply-ReportProfileDefaults {
     if (-not $BoundParameters.ContainsKey([string]$key)) {
       Set-Variable -Name ([string]$key) -Value $defaults[$key] -Scope Script
     }
+  }
+}
+function Test-LocalAiPreflight {
+  param(
+    [string] $BaseUrl,
+    [string] $ModelName,
+    [int] $TimeoutSec
+  )
+
+  if ([string]::IsNullOrWhiteSpace($BaseUrl)) { $BaseUrl = "http://localhost:11434" }
+  if ([string]::IsNullOrWhiteSpace($ModelName)) { throw "No Ollama model was provided for local-AI preflight." }
+
+  $BaseUrl = $BaseUrl.TrimEnd("/")
+  $requestTimeout = [Math]::Max(5, [Math]::Min($TimeoutSec, 20))
+
+  try {
+    $tags = Invoke-RestMethod -Uri "$BaseUrl/api/tags" -Method Get -TimeoutSec $requestTimeout
+  }
+  catch {
+    throw "LOCAL AI PREFLIGHT FAILED: Ollama is not responding at $BaseUrl. Open Ollama or run 'ollama serve'. Details: $($_.Exception.Message)"
+  }
+
+  $modelNames = @(
+    foreach ($model in @($tags.models)) {
+      if ($model.PSObject.Properties["name"]) { [string]$model.name }
+      if ($model.PSObject.Properties["model"]) { [string]$model.model }
+    }
+  ) | Where-Object { $_ } | Select-Object -Unique
+
+  $requestedNames = @($ModelName)
+  if ($ModelName -notmatch ":") { $requestedNames += "${ModelName}:latest" }
+
+  $hasModel = $false
+  foreach ($requestedName in $requestedNames) {
+    if ($modelNames -contains $requestedName) {
+      $hasModel = $true
+      break
+    }
+  }
+
+  if (-not $hasModel) {
+    $available = if ($modelNames.Count -gt 0) { $modelNames -join ", " } else { "none" }
+    throw "LOCAL AI PREFLIGHT FAILED: model '$ModelName' is not installed. Available models: $available. Try: ollama pull $ModelName"
+  }
+
+  $probeBody = @{
+    model = $ModelName
+    prompt = "Reply with OK."
+    stream = $false
+    options = @{
+      temperature = 0
+      num_predict = 8
+      num_ctx = 1024
+    }
+  } | ConvertTo-Json -Depth 8
+
+  try {
+    $probe = Invoke-RestMethod `
+      -Uri "$BaseUrl/api/generate" `
+      -Method Post `
+      -ContentType "application/json" `
+      -Body $probeBody `
+      -TimeoutSec $requestTimeout
+  }
+  catch {
+    $message = [string]$_.Exception.Message
+    try {
+      if ($_.ErrorDetails -and $_.ErrorDetails.Message) { $message = "$message $($_.ErrorDetails.Message)" }
+    }
+    catch { }
+    throw "LOCAL AI PREFLIGHT FAILED: model '$ModelName' is installed, but a tiny generation request failed. Details: $message"
+  }
+
+  $responseText = ""
+  if ($probe.PSObject.Properties["response"]) { $responseText = [string]$probe.response }
+  if ([string]::IsNullOrWhiteSpace($responseText) -and $probe.PSObject.Properties["message"]) {
+    $messageProperty = $probe.message.PSObject.Properties["content"]
+    if ($messageProperty) { $responseText = [string]$messageProperty.Value }
+  }
+  if ([string]::IsNullOrWhiteSpace($responseText)) {
+    throw "LOCAL AI PREFLIGHT FAILED: Ollama returned no text for the tiny generation request."
+  }
+
+  return [pscustomobject][ordered]@{
+    ollama_url = $BaseUrl
+    model = $ModelName
+    model_available = $true
+    tiny_generation = "success"
   }
 }
 function Get-RelativeArtifactPath {
@@ -11417,6 +11506,155 @@ function New-SecondaryDevelopmentsMarkdown {
   return ($lines.ToArray() -join "`n")
 }
 # Appendix rendering is intentionally compact and only uses evidence that survived final filters.
+function Get-RunHealthSummaryLines {
+  param([object] $Summary)
+
+  $inputs = Get-ObjectValue -Object $Summary -Name "inputs"
+  $artifacts = Get-ObjectValue -Object $Summary -Name "artifacts"
+  $status = Get-ObjectValue -Object $Summary -Name "status"
+  $watch = [string](Get-ObjectValue -Object $Summary -Name "main_watch_item")
+
+  $lines = New-Object System.Collections.Generic.List[string]
+  $lines.Add("DAILY RUN HEALTH SUMMARY")
+  $lines.Add("")
+  $lines.Add("Report Created: $([string](Get-ObjectValue -Object $status -Name 'report_created'))")
+  $lines.Add("Report Date: $([string](Get-ObjectValue -Object $Summary -Name 'report_date'))")
+  $lines.Add("Quality Score: $([string](Get-ObjectValue -Object $Summary -Name 'quality_score')) / 100 ($([string](Get-ObjectValue -Object $Summary -Name 'quality_label')))" )
+  $lines.Add("Dashboard: $([string](Get-ObjectValue -Object $artifacts -Name 'dashboard'))")
+  $lines.Add("PDF: $([string](Get-ObjectValue -Object $artifacts -Name 'pdf'))")
+  $lines.Add("")
+  $lines.Add("Records Loaded: $([string](Get-ObjectValue -Object $inputs -Name 'records_loaded'))")
+  $lines.Add("Records Kept After Pre-AI: $([string](Get-ObjectValue -Object $inputs -Name 'records_kept'))")
+  $lines.Add("Records Sent To Ollama: $([string](Get-ObjectValue -Object $inputs -Name 'records_sent_to_ollama'))")
+  $lines.Add("Top Narratives: $([string](Get-ObjectValue -Object $inputs -Name 'top_story_count'))")
+  $lines.Add("Supporting Narratives: $([string](Get-ObjectValue -Object $inputs -Name 'supporting_narrative_count'))")
+  $lines.Add("Emerging Signals: $([string](Get-ObjectValue -Object $inputs -Name 'emerging_signal_count'))")
+  $lines.Add("")
+  $lines.Add("Ollama Preflight: $([string](Get-ObjectValue -Object $status -Name 'ollama_preflight'))")
+  $lines.Add("Ollama Output: $([string](Get-ObjectValue -Object $status -Name 'ollama_output'))")
+  $lines.Add("NewsAPI: $([string](Get-ObjectValue -Object $status -Name 'newsapi'))")
+  $lines.Add("Archive Updated: $([string](Get-ObjectValue -Object $status -Name 'news_archive_updated'))")
+  $lines.Add("Behavior Baseline Refreshed: $([string](Get-ObjectValue -Object $status -Name 'behavior_baseline_refreshed'))")
+  if ($watch) {
+    $lines.Add("")
+    $lines.Add("Main Watch Item: $watch")
+  }
+
+  return @($lines.ToArray())
+}
+
+function New-RunHealthSummary {
+  param(
+    [datetime] $ReportDate,
+    [object] $ReportQualityScore,
+    [object] $FinalReportStats,
+    [string] $ReportPdf,
+    [string] $QualityDashboardPath,
+    [string] $ReportQualityScorePath,
+    [string] $PreAiSummaryPath,
+    [string] $AiPromptDebugPath,
+    [string] $AiBodyMarkdown,
+    [string] $LocalAiPreflightStatus,
+    [string] $NewsApiStatus,
+    [string] $NewsApiDetail,
+    [string] $NewsArchivePath,
+    [bool] $UseLocalAi,
+    [bool] $BehaviorBaselineRefreshed
+  )
+
+  $preAiSummary = $null
+  if ($PreAiSummaryPath -and (Test-Path -LiteralPath $PreAiSummaryPath -PathType Leaf)) {
+    try { $preAiSummary = Get-Content -LiteralPath $PreAiSummaryPath -Raw | ConvertFrom-Json } catch {}
+  }
+
+  $qualityInputs = Get-ObjectValue -Object $ReportQualityScore -Name "inputs"
+  $recordsLoaded = [int](Get-ObjectNumber -Object $qualityInputs -Names @("records_loaded"))
+  if ($recordsLoaded -eq 0 -and $preAiSummary) { $recordsLoaded = [int](Get-ObjectNumber -Object $preAiSummary -Names @("records_loaded")) }
+  $recordsKept = [int](Get-ObjectNumber -Object $qualityInputs -Names @("records_kept"))
+  if ($recordsKept -eq 0 -and $preAiSummary) { $recordsKept = [int](Get-ObjectNumber -Object $preAiSummary -Names @("records_kept")) }
+  $recordsSentToOllama = [int](Get-ObjectNumber -Object $qualityInputs -Names @("records_sent_to_ollama"))
+  if ($recordsSentToOllama -eq 0 -and $preAiSummary) { $recordsSentToOllama = [int](Get-ObjectNumber -Object $preAiSummary -Names @("records_sent_to_ollama")) }
+
+  $ollamaOutput = if ($UseLocalAi) { "ai_generated" } else { "offline_deterministic" }
+  if ($UseLocalAi -and $AiBodyMarkdown -match "(?i)Deterministic offline fallback|Local AI was unavailable") {
+    $ollamaOutput = "deterministic_fallback_used"
+  }
+  elseif ($UseLocalAi -and $AiPromptDebugPath -and (Test-Path -LiteralPath $AiPromptDebugPath -PathType Leaf)) {
+    try {
+      $promptDebug = Get-Content -LiteralPath $AiPromptDebugPath -Raw
+      if ($promptDebug -match "validation-safe") { $ollamaOutput = "validation_retry_used" }
+      elseif ($promptDebug -match "compact retry|compact final combine") { $ollamaOutput = "compact_retry_used" }
+    }
+    catch { }
+  }
+
+  $componentScores = @((Get-ObjectValue -Object $ReportQualityScore -Name "component_scores") | Where-Object { $null -ne $_ })
+  $watchComponents = @($componentScores | Where-Object { [string](Get-ObjectValue -Object $_ -Name "Status") -match "(?i)Watch|Caution" })
+  $mainWatch = ""
+  if ($watchComponents.Count -gt 0) {
+    $firstWatch = $watchComponents[0]
+    $mainWatch = "$([string](Get-ObjectValue -Object $firstWatch -Name 'Component')): $([string](Get-ObjectValue -Object $firstWatch -Name 'Detail'))"
+  }
+  elseif ([double](Get-ObjectNumber -Object $ReportQualityScore -Names @("overall_score")) -lt 90) {
+    $mainWatch = "Quality score below 90; inspect the dashboard component table for the limiting factor."
+  }
+  else {
+    $mainWatch = "No major quality warnings."
+  }
+
+  $supportingNarrativeCount = [int](Get-ObjectNumber -Object $qualityInputs -Names @("secondary_narratives_promoted", "supporting_narrative_count"))
+
+  return [pscustomobject][ordered]@{
+    generated_at = (Get-Date).ToString("o")
+    report_date = $ReportDate.ToString("yyyy-MM-dd")
+    quality_score = [double](Get-ObjectNumber -Object $ReportQualityScore -Names @("overall_score"))
+    quality_label = [string](Get-ObjectValue -Object $ReportQualityScore -Name "label")
+    main_watch_item = $mainWatch
+    status = [pscustomobject][ordered]@{
+      report_created = if ($ReportPdf -and (Test-Path -LiteralPath $ReportPdf -PathType Leaf)) { "Yes" } else { "No" }
+      ollama_preflight = $LocalAiPreflightStatus
+      ollama_output = $ollamaOutput
+      newsapi = $NewsApiStatus
+      newsapi_detail = $NewsApiDetail
+      news_archive_updated = if ($NewsArchivePath -and (Test-Path -LiteralPath $NewsArchivePath)) { "Yes" } elseif ($NewsArchivePath) { "Attempted" } else { "No" }
+      behavior_baseline_refreshed = if ($BehaviorBaselineRefreshed) { "Yes" } else { "No" }
+    }
+    inputs = [pscustomobject][ordered]@{
+      records_loaded = $recordsLoaded
+      records_rejected = [int](Get-ObjectNumber -Object $qualityInputs -Names @("records_rejected"))
+      records_kept = $recordsKept
+      records_sent_to_ollama = $recordsSentToOllama
+      top_story_count = [int](Get-ObjectNumber -Object $qualityInputs -Names @("top_story_count"))
+      supporting_narrative_count = $supportingNarrativeCount
+      emerging_signal_count = [int](Get-ObjectNumber -Object $qualityInputs -Names @("emerging_signal_count"))
+      appendix_record_count = [int](Get-ObjectNumber -Object $qualityInputs -Names @("appendix_record_count"))
+      evidence_utilization_rate = [double](Get-ObjectNumber -Object $qualityInputs -Names @("evidence_utilization_rate"))
+      key_development_validation_rate = [double](Get-ObjectNumber -Object $qualityInputs -Names @("key_development_validation_rate"))
+    }
+    artifacts = [pscustomobject][ordered]@{
+      pdf = $ReportPdf
+      dashboard = if ($QualityDashboardPath -and (Test-Path -LiteralPath $QualityDashboardPath -PathType Leaf)) { $QualityDashboardPath } else { "" }
+      quality_score_json = $ReportQualityScorePath
+      news_archive = $NewsArchivePath
+    }
+    warnings = @((Get-ObjectValue -Object $ReportQualityScore -Name "warnings") | Where-Object { $_ })
+  }
+}
+
+function Write-RunHealthSummary {
+  param(
+    [object] $Summary,
+    [string] $JsonPath,
+    [string] $TextPath
+  )
+
+  $Summary | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath $JsonPath -Encoding UTF8
+  $lines = @(Get-RunHealthSummaryLines -Summary $Summary)
+  Set-Content -LiteralPath $TextPath -Value ($lines -join "`n") -Encoding UTF8
+
+  Write-Host ""
+  foreach ($line in $lines) { Write-Host $line }
+}
 function Add-CompactAppendix {
   param(
     [string] $Path,
@@ -11531,6 +11769,8 @@ $reportPdf = Join-Path -Path $ReportsDirectory -ChildPath "$reportOutputName.pdf
 $reportHtml = Join-Path -Path $ReportsDirectory -ChildPath "$reportOutputName.html"
 $qualityDashboardPath = Join-Path -Path $ReportsDirectory -ChildPath "quality_dashboard_$dateStamp.html"
 $reportQualityScorePath = Join-Path -Path $ReportsDirectory -ChildPath "report_quality_score_$dateStamp.json"
+$runHealthSummaryJsonPath = Join-Path -Path $ReportsDirectory -ChildPath "run_health_summary_$dateStamp.json"
+$runHealthSummaryTextPath = Join-Path -Path $ReportsDirectory -ChildPath "run_health_summary_$dateStamp.txt"
 $aiBodyPath = "daily_news_ai_body_$dateStamp.md"
 $aiPromptDebugPath = "ai_prompt_final_$dateStamp.txt"
 $aiInputDebugPath = "ai_input_final_$dateStamp.json"
@@ -11579,6 +11819,11 @@ $archiveMonth = $ReportDate.ToString("yyyy-MM")
 $archiveRunPath = Join-Path -Path (Join-Path -Path $ArchiveDirectory -ChildPath $archiveMonth) -ChildPath "$dateStamp`_$runTimestamp"
 $generatedFiles = New-Object System.Collections.Generic.List[string]
 $articleCsvs = New-Object System.Collections.Generic.List[string]
+$localAiPreflightStatus = if ($UseLocalAi) { "not_run" } else { "not_requested" }
+$newsApiStatus = if ($UseNewsApi) { "requested" } else { "not_requested" }
+$newsApiDetail = ""
+$newsArchivePath = ""
+$behaviorBaselineRefreshed = $false
 
 # Current-run archiving gathers generated artifacts when the run succeeds or fails validation.
 function Save-CurrentRunArchive {
@@ -11685,6 +11930,25 @@ function Save-CurrentRunArchive {
   }
 }
 
+if ($UseLocalAi -and -not $SkipLocalAiPreflight) {
+  Write-Host ""
+  Write-Host "LOCAL AI PREFLIGHT START"
+  $localAiPreflight = Test-LocalAiPreflight `
+    -BaseUrl $env:OLLAMA_URL `
+    -ModelName $OllamaModel `
+    -TimeoutSec $OllamaTimeoutSec
+  $localAiPreflightStatus = "passed"
+  Write-Host "Ollama URL: $($localAiPreflight.ollama_url)"
+  Write-Host "Model: $($localAiPreflight.model)"
+  Write-Host "Model available: $($localAiPreflight.model_available)"
+  Write-Host "Tiny generation: $($localAiPreflight.tiny_generation)"
+  Write-Host "LOCAL AI PREFLIGHT COMPLETE"
+  Write-Host ""
+}
+elseif ($UseLocalAi -and $SkipLocalAiPreflight) {
+  Write-Warning "Skipping local-AI preflight. Scraping will continue even if Ollama is unavailable or the model cannot generate."
+  $localAiPreflightStatus = "skipped"
+}
 # Main workflow: select the source stack for this run and derive any NewsAPI source IDs.
 $sourceDefinitions = @(Get-SourceDefinitions)
 $sources = @(Select-SourceDefinitions -Definitions $sourceDefinitions)
@@ -11740,10 +12004,18 @@ if ($UseNewsApi) {
 
     if (Test-Path -LiteralPath $newsApiCsv) {
       $articleCsvs.Add($newsApiCsv)
+      $newsApiStatus = "used"
+      $newsApiDetail = $newsApiCsv
+    }
+    else {
+      $newsApiStatus = "no_output"
+      $newsApiDetail = "NewsAPI completed without writing $newsApiCsv"
     }
   }
   catch {
     Write-Warning "NewsAPI failed: $($_.Exception.Message)"
+    $newsApiStatus = "failed"
+    $newsApiDetail = [string]$_.Exception.Message
   }
 }
 
@@ -12456,6 +12728,28 @@ if (-not $NoBehaviorArchive) {
   }
 }
 
+$runHealthSummary = New-RunHealthSummary `
+  -ReportDate $ReportDate `
+  -ReportQualityScore $reportQualityScore `
+  -FinalReportStats $finalReportStats `
+  -ReportPdf $reportPdf `
+  -QualityDashboardPath $qualityDashboardPath `
+  -ReportQualityScorePath $reportQualityScorePath `
+  -PreAiSummaryPath $preAiSummaryPath `
+  -AiPromptDebugPath $aiPromptDebugPath `
+  -AiBodyMarkdown $aiBodyMarkdown `
+  -LocalAiPreflightStatus $localAiPreflightStatus `
+  -NewsApiStatus $newsApiStatus `
+  -NewsApiDetail $newsApiDetail `
+  -NewsArchivePath $newsArchivePath `
+  -UseLocalAi ([bool]$UseLocalAi) `
+  -BehaviorBaselineRefreshed ([bool]$behaviorBaselineRefreshed)
+
+Write-RunHealthSummary `
+  -Summary $runHealthSummary `
+  -JsonPath $runHealthSummaryJsonPath `
+  -TextPath $runHealthSummaryTextPath
+
 # Cleanup removes transient root-level artifacts by default while preserving final reports and selected debug/archive outputs.
 if (-not $KeepIntermediate) {
   foreach ($path in @($generatedFiles.ToArray())) {
@@ -12483,4 +12777,7 @@ if (Test-Path -LiteralPath $reportQualityScorePath -PathType Leaf) {
 }
 if (-not $NoQualityDashboard -and (Test-Path -LiteralPath $qualityDashboardPath -PathType Leaf)) {
   Write-Host "Quality dashboard: $qualityDashboardPath"
+}
+if (Test-Path -LiteralPath $runHealthSummaryTextPath -PathType Leaf) {
+  Write-Host "Run health summary: $runHealthSummaryTextPath"
 }

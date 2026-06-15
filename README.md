@@ -1,4 +1,4 @@
-﻿# Media Intelligence Project
+# Media Intelligence Project
 
 ## 90-Day Media Behavior Observer
 ```
@@ -57,6 +57,37 @@ Explicit parameters win over profile defaults:
 ```powershell
 .\daily_free_news.ps1 -Profile Medium -UseNewsApi -UseLocalAi -MaxQualityRecords 30 -OllamaModel llama3.1:8b
 ```
+## Local AI Reliability
+
+Daily local-AI runs now perform an Ollama preflight before scraping starts. The workflow checks that Ollama is responding, confirms the requested model is installed, and sends a tiny generation request so failures are caught before the scraper spends time collecting articles.
+
+Normal Medium command:
+
+```powershell
+.\daily_free_news.ps1 -Profile Medium -UseNewsApi -UseLocalAi
+```
+
+If you intentionally want to skip the preflight check:
+
+```powershell
+.\daily_free_news.ps1 -Profile Medium -UseNewsApi -UseLocalAi -SkipLocalAiPreflight
+```
+
+The summarizer also applies model-safe Ollama request settings and retries structurally invalid local-AI output with a compact validation-safe prompt before falling back to deterministic report text.
+
+## Daily Run Health Summary
+
+Every successful daily run writes a small run-health checkup beside the final report:
+
+```text
+NewsReports\run_health_summary_YYYY-MM-DD.txt
+NewsReports\run_health_summary_YYYY-MM-DD.json
+```
+
+Use this first when something feels off. It shows the report quality score, whether the PDF was created, whether Ollama used normal generation or a fallback/retry path, NewsAPI status, pre-AI record counts, top/supporting/emerging narrative counts, archive status, and the main quality item to watch.
+
+The text file is the quick human-readable version. The JSON file is easier to compare across runs or attach when debugging.
+
 ## Quality Regression Tests
 
 Run these before committing bigger changes. They do not scrape live sites or call Ollama.
