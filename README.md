@@ -141,6 +141,32 @@ To skip automatic source-health generation during a daily run:
 
 Source health measures observed scrape/output quality. It does not evaluate outlet ideology, motive, or political orientation.
 
+
+## Failure Doctor
+
+Successful daily runs automatically write a plain-English diagnostic file:
+
+```text
+NewsReports\failure_doctor_YYYY-MM-DD.txt
+NewsReports\failure_doctor_YYYY-MM-DD.json
+```
+
+Use this first after a failed run or a lower-than-expected dashboard score. It scans the run health summary, report quality score, source health, trend monitor, raw Ollama output, final validation files, candidate promotion consistency, and debug CSVs. The text file tells you the most likely issue, evidence, first files to inspect, and a recommended fix.
+
+Manual diagnostic command:
+
+```powershell
+.\failure_doctor.ps1 -ReportDate "2026-06-15" -ReportsDirectory .\NewsReports
+```
+
+To skip automatic Failure Doctor generation during a daily run:
+
+```powershell
+.\daily_free_news.ps1 -Profile Medium -UseNewsApi -UseLocalAi -NoFailureDoctor
+```
+
+Failure Doctor is deterministic. It does not call Ollama, scrape websites, or make political/ideological judgments.
+
 ## Quality Regression Tests
 
 Run these before committing bigger changes. They do not scrape live sites or call Ollama.
