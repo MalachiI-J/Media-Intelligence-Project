@@ -71,6 +71,7 @@ param(
   [switch] $NoQualityDashboard,
   [switch] $NoQualityTrends,
   [switch] $NoSourceHealth,
+  [switch] $NoFailureDoctor,
   [switch] $NoOpen,
   [switch] $KeepIntermediate,
   [switch] $KeepDebugFiles,
@@ -11777,6 +11778,8 @@ $runQualityTrendsJsonPath = Join-Path -Path $ReportsDirectory -ChildPath "run_qu
 $runQualityTrendsHtmlPath = Join-Path -Path $ReportsDirectory -ChildPath "run_quality_trends.html"
 $sourceHealthJsonPath = Join-Path -Path $ReportsDirectory -ChildPath "source_health_$dateStamp.json"
 $sourceHealthHtmlPath = Join-Path -Path $ReportsDirectory -ChildPath "source_health_$dateStamp.html"
+$failureDoctorJsonPath = Join-Path -Path $ReportsDirectory -ChildPath "failure_doctor_$dateStamp.json"
+$failureDoctorTextPath = Join-Path -Path $ReportsDirectory -ChildPath "failure_doctor_$dateStamp.txt"
 $aiBodyPath = "daily_news_ai_body_$dateStamp.md"
 $aiPromptDebugPath = "ai_prompt_final_$dateStamp.txt"
 $aiInputDebugPath = "ai_input_final_$dateStamp.json"
@@ -12803,6 +12806,28 @@ if (-not $NoQualityTrends) {
   }
 }
 
+if (-not $NoFailureDoctor) {
+  $failureDoctorScript = Join-Path -Path $scriptRoot -ChildPath "failure_doctor.ps1"
+  if (Test-Path -LiteralPath $failureDoctorScript -PathType Leaf) {
+    try {
+      & $failureDoctorScript `
+        -ReportDate $ReportDate `
+        -ReportsDirectory $ReportsDirectory `
+        -WorkspaceRoot $scriptRoot `
+        -OutputJson $failureDoctorJsonPath `
+        -OutputText $failureDoctorTextPath `
+        -Quiet
+      Write-Host "Failure Doctor: $failureDoctorTextPath"
+    }
+    catch {
+      Write-Warning "Could not run Failure Doctor: $($_.Exception.Message)"
+    }
+  }
+  else {
+    Write-Warning "Failure Doctor script not found: $failureDoctorScript"
+  }
+}
+
 # Cleanup removes transient root-level artifacts by default while preserving final reports and selected debug/archive outputs.
 if (-not $KeepIntermediate) {
   foreach ($path in @($generatedFiles.ToArray())) {
@@ -12839,4 +12864,7 @@ if (-not $NoSourceHealth -and (Test-Path -LiteralPath $sourceHealthHtmlPath -Pat
 }
 if (-not $NoQualityTrends -and (Test-Path -LiteralPath $runQualityTrendsHtmlPath -PathType Leaf)) {
   Write-Host "Run quality trends: $runQualityTrendsHtmlPath"
+}
+if (-not $NoFailureDoctor -and (Test-Path -LiteralPath $failureDoctorTextPath -PathType Leaf)) {
+  Write-Host "Failure Doctor: $failureDoctorTextPath"
 }
