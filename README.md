@@ -1,4 +1,4 @@
-﻿# Media Intelligence Project
+# Media Intelligence Project
 
 ## 90-Day Media Behavior Observer
 ```
@@ -57,6 +57,90 @@ Explicit parameters win over profile defaults:
 ```powershell
 .\daily_free_news.ps1 -Profile Medium -UseNewsApi -UseLocalAi -MaxQualityRecords 30 -OllamaModel llama3.1:8b
 ```
+## Local AI Reliability
+
+Daily local-AI runs now perform an Ollama preflight before scraping starts. The workflow checks that Ollama is responding, confirms the requested model is installed, and sends a tiny generation request so failures are caught before the scraper spends time collecting articles.
+
+Normal Medium command:
+
+```powershell
+.\daily_free_news.ps1 -Profile Medium -UseNewsApi -UseLocalAi
+```
+
+If you intentionally want to skip the preflight check:
+
+```powershell
+.\daily_free_news.ps1 -Profile Medium -UseNewsApi -UseLocalAi -SkipLocalAiPreflight
+```
+
+The summarizer also applies model-safe Ollama request settings and retries structurally invalid local-AI output with a compact validation-safe prompt before falling back to deterministic report text.
+
+## Daily Run Health Summary
+
+Every successful daily run writes a small run-health checkup beside the final report:
+
+```text
+NewsReports\run_health_summary_YYYY-MM-DD.txt
+NewsReports\run_health_summary_YYYY-MM-DD.json
+```
+
+Use this first when something feels off. It shows the report quality score, whether the PDF was created, whether Ollama used normal generation or a fallback/retry path, NewsAPI status, pre-AI record counts, top/supporting/emerging narrative counts, archive status, and the main quality item to watch.
+
+The text file is the quick human-readable version. The JSON file is easier to compare across runs or attach when debugging.
+
+## Run Quality Trend Monitor
+
+Successful daily runs automatically refresh a compact trend dashboard from recent `NewsReports` artifacts:
+
+```text
+NewsReports\run_quality_trends.html
+NewsReports\run_quality_trends.json
+```
+
+Use this when you want to know why a run scored lower or what is repeatedly holding the dashboard below 90. It tracks quality score movement, recurring watch components, evidence utilization, top/supporting/emerging narrative counts, Ollama output mode, NewsAPI status, and recommended next checks.
+
+Manual refresh command:
+
+```powershell
+.\run_quality_trends.ps1 -ReportsDirectory .\NewsReports -LookbackDays 30
+```
+
+To skip automatic trend refresh during a daily run:
+
+```powershell
+.\daily_free_news.ps1 -Profile Medium -UseNewsApi -UseLocalAi -NoQualityTrends
+```
+
+
+## Source Health Monitor
+
+Successful daily runs automatically write a per-source health dashboard:
+
+```text
+NewsReports\source_health_YYYY-MM-DD.html
+NewsReports\source_health_YYYY-MM-DD.json
+```
+
+This monitor explains upstream source quality before the report is generated. It tracks collected records, full-text vs metadata-only rate, rejection rate, boilerplate indicators, average relevance, average category confidence, and how much each source contributed to narratives/framing/appendix evidence. Status labels are `Healthy`, `Degraded`, `Failing`, or `No Output`.
+
+Manual refresh from an archived run:
+
+```powershell
+.\source_health_monitor.ps1 `
+  -ReportDate "2026-06-15" `
+  -ReportsDirectory .\NewsReports `
+  -CombinedCsv .\NewsArchive\2026-06-15\combined_articles_2026-06-15.csv `
+  -QualityDebugCsv .\NewsArchive\2026-06-15\quality_debug_2026-06-15.csv
+```
+
+To skip automatic source-health generation during a daily run:
+
+```powershell
+.\daily_free_news.ps1 -Profile Medium -UseNewsApi -UseLocalAi -NoSourceHealth
+```
+
+Source health measures observed scrape/output quality. It does not evaluate outlet ideology, motive, or political orientation.
+
 ## Quality Regression Tests
 
 Run these before committing bigger changes. They do not scrape live sites or call Ollama.

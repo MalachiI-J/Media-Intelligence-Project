@@ -1,4 +1,4 @@
-﻿<#
+<#
 Generates the AI-written analysis body for the intelligence brief.
 
 The summarizer prepares a compact, prompt-safe representation of structured
@@ -2167,11 +2167,73 @@ function Get-OllamaResponseText {
     throw "Ollama returned a response, but no summary text was found."
 }
 
+
+function Get-OllamaGenerationProfile {
+    param([string] $ModelName)
+
+    $name = if ($ModelName) { $ModelName.ToLowerInvariant() } else { "" }
+    if ($name -match "phi3") {
+        return [pscustomobject]@{ max_predict = 900; retry_predict = 550; max_context = 4096; compact_chars = 3000 }
+    }
+    if ($name -match "mistral") {
+        return [pscustomobject]@{ max_predict = 1600; retry_predict = 800; max_context = 6144; compact_chars = 4200 }
+    }
+    if ($name -match "llama3\.1|llama3|llama") {
+        return [pscustomobject]@{ max_predict = 2400; retry_predict = 1000; max_context = 8192; compact_chars = 5200 }
+    }
+
+    return [pscustomobject]@{ max_predict = 1400; retry_predict = 700; max_context = 4096; compact_chars = 3600 }
+}
+
+function Get-OllamaRequestSettings {
+    param(
+        [string] $ModelName,
+        [int] $RequestedOutputTokens,
+        [int] $RequestedContextTokens,
+        [int] $PromptLength,
+        [int] $RetryLevel = 0
+    )
+
+    $profile = Get-OllamaGenerationProfile -ModelName $ModelName
+    $maxPredict = [int]$profile.max_predict
+    if ($RetryLevel -gt 0) {
+        $maxPredict = [int]$profile.retry_predict
+    }
+
+    $safePredict = [Math]::Max(128, [Math]::Min([Math]::Max(1, $RequestedOutputTokens), $maxPredict))
+    $safeContext = if ($RequestedContextTokens -gt 0) { $RequestedContextTokens } else { [int]$profile.max_context }
+    $safeContext = [Math]::Max(1024, [Math]::Min($safeContext, [int]$profile.max_context))
+
+    $estimatedPromptTokens = [int][Math]::Ceiling([Math]::Max(1, $PromptLength) / 4.0)
+    $minimumContext = [Math]::Min([int]$profile.max_context, $estimatedPromptTokens + $safePredict + 256)
+    if ($safeContext -lt $minimumContext) {
+        $safeContext = $minimumContext
+    }
+
+    return [pscustomobject]@{
+        output_tokens = $safePredict
+        context_tokens = $safeContext
+        compact_chars = [int]$profile.compact_chars
+    }
+}
+
+function Test-IntelligenceBriefUsable {
+    param([AllowNull()][string] $Text)
+
+    if ([string]::IsNullOrWhiteSpace($Text)) {
+        return $false
+    }
+
+    $normalized = Normalize-IntelligenceBriefSectionHeadings -Text $Text
+    $normalized = Remove-GeneratedAppendixSection -Text $normalized
+    return (-not (Test-PromptInstructionLeak -Text $normalized)) -and (-not (Test-AnalysisBodyIncomplete -Text $normalized))
+}
 function Assert-OllamaAvailable {
     param(
         [string] $BaseUrl,
         [string] $ModelName,
-        [int] $TimeoutSec
+        [int] $TimeoutSec,
+        [switch] $ValidateGeneration
     )
 
     if ([string]::IsNullOrWhiteSpace($BaseUrl)) {
@@ -2219,6 +2281,40 @@ function Assert-OllamaAvailable {
         $available = if ($modelNames.Count -gt 0) { $modelNames -join ", " } else { "none" }
         throw "Ollama is running, but model '$ModelName' was not found. Available models: $available. Try: ollama pull $ModelName"
     }
+    if ($ValidateGeneration) {
+        $settings = Get-OllamaRequestSettings `
+            -ModelName $ModelName `
+            -RequestedOutputTokens 16 `
+            -RequestedContextTokens 1024 `
+            -PromptLength 40 `
+            -RetryLevel 1
+        $body = @{
+            model = $ModelName
+            prompt = "Reply with OK."
+            stream = $false
+            options = @{
+                temperature = 0
+                num_predict = [int]$settings.output_tokens
+                num_ctx = [int]$settings.context_tokens
+            }
+        } | ConvertTo-Json -Depth 8
+
+        try {
+            $probe = Invoke-RestMethod `
+                -Uri "$BaseUrl/api/generate" `
+                -Method Post `
+                -ContentType "application/json" `
+                -Body $body `
+                -TimeoutSec $requestTimeout
+            [void](Get-OllamaResponseText -Response $probe)
+        }
+        catch {
+            $message = [string]$_.Exception.Message
+            $responseText = Get-ErrorResponseText -ErrorRecord $_
+            if ($responseText) { $message = "$message $responseText" }
+            throw "Ollama responded to model listing, but a tiny generation test failed for '$ModelName'. Details: $message"
+        }
+    }
 }
 
 # Local Ollama path handles availability checks, request payloads, and response extraction.
@@ -2233,7 +2329,8 @@ function Invoke-OllamaSummary {
         [int] $TimeoutSec,
         [int] $ContextTokens,
         [string] $DebugPromptPath,
-        [string] $DebugLabel = "ollama request"
+        [string] $DebugLabel = "ollama request",
+        [int] $RetryLevel = 0
     )
 
     if ([string]::IsNullOrWhiteSpace($ModelName)) {
@@ -2263,15 +2360,22 @@ $prompt
         Add-Content -LiteralPath $DebugPromptPath -Value $debugBlock -Encoding UTF8
     }
 
+    $requestSettings = Get-OllamaRequestSettings `
+        -ModelName $ModelName `
+        -RequestedOutputTokens $OutputTokens `
+        -RequestedContextTokens $ContextTokens `
+        -PromptLength $prompt.Length `
+        -RetryLevel $RetryLevel
+
     $options = @{
         temperature = $Temperature
-        num_predict = $OutputTokens
+        num_predict = [int]$requestSettings.output_tokens
+        num_ctx = [int]$requestSettings.context_tokens
     }
 
-    if ($ContextTokens -gt 0) {
-        $options.num_ctx = $ContextTokens
+    if ($OutputTokens -ne [int]$requestSettings.output_tokens -or ($ContextTokens -gt 0 -and $ContextTokens -ne [int]$requestSettings.context_tokens)) {
+        Write-Information "Adjusted Ollama request settings for ${ModelName}: num_predict=$([int]$requestSettings.output_tokens), num_ctx=$([int]$requestSettings.context_tokens)." -InformationAction Continue
     }
-
     $body = @{
         model = $ModelName
         prompt = $prompt
@@ -2439,7 +2543,8 @@ if ($LocalAi) {
         Assert-OllamaAvailable `
             -BaseUrl $OllamaUrl `
             -ModelName $OllamaModel `
-            -TimeoutSec $OllamaTimeoutSec
+            -TimeoutSec $OllamaTimeoutSec `
+            -ValidateGeneration
 
         $chunks = @(Split-TextIntoChunks -Text $preparedText -MaxChars $MaxInputChars)
         $chunks = @(Merge-TinyTailChunks -Chunks $chunks)
@@ -2480,19 +2585,63 @@ $($chunks[$i])
 
                 Write-Warning "Local AI chunk failed: $($_.Exception.Message)"
                 Write-Warning "Retrying once with a compact prompt and shorter output."
-                $compactPrompt = Limit-TextLength -Text $prompt -MaxChars 3500
+                $profile = Get-OllamaGenerationProfile -ModelName $OllamaModel
+                $compactPrompt = Limit-TextLength -Text $prompt -MaxChars ([int]$profile.compact_chars)
                 $partialSummary = Invoke-OllamaSummary `
                     -InputText $compactPrompt `
                     -Instructions $baseInstructions `
                     -ModelName $OllamaModel `
                     -BaseUrl $OllamaUrl `
-                    -OutputTokens ([Math]::Min($requestOutputTokens, 550)) `
+                    -OutputTokens ([Math]::Min($requestOutputTokens, [int]$profile.retry_predict)) `
                     -Temperature $OllamaTemperature `
                     -TimeoutSec ([Math]::Max($OllamaTimeoutSec, 180)) `
-                    -ContextTokens ([Math]::Min($OllamaContextTokens, 2048)) `
+                    -ContextTokens ([Math]::Min($OllamaContextTokens, [int]$profile.max_context)) `
                     -DebugPromptPath $DebugPromptPath `
-                    -DebugLabel "chunk $chunkNumber compact retry"
+                    -DebugLabel "chunk $chunkNumber compact retry" `
+                    -RetryLevel 1
             }
+
+            if ($Style -eq "IntelligenceBrief" -and $chunks.Count -eq 1 -and -not (Test-IntelligenceBriefUsable -Text $partialSummary)) {
+                Write-Warning "Local AI returned structurally invalid report text. Retrying once with a validation-safe compact prompt."
+                $profile = Get-OllamaGenerationProfile -ModelName $OllamaModel
+                $compactPrompt = Limit-TextLength -Text $prompt -MaxChars ([int]$profile.compact_chars)
+                $strictRetryInstructions = @"
+You are writing the final analysis body of a Daily Media Intelligence Brief.
+Use only the provided structured data.
+Do not describe the prompt, schema, rules, or instructions.
+Return Markdown with exactly these headings in this order:
+# DAILY MEDIA INTELLIGENCE BRIEF
+# 1. Executive Summary
+# 2. Top Stories Today
+# 5. Cross-Source Framing & Narrative Analysis
+# 9. Neutral Combined Summary
+Do not generate appendix, tables, topic intelligence, entity intelligence, historical behavior, source density, or quality-gate sections.
+"@.Trim()
+                try {
+                    $retrySummary = Invoke-OllamaSummary `
+                        -InputText $compactPrompt `
+                        -Instructions $strictRetryInstructions `
+                        -ModelName $OllamaModel `
+                        -BaseUrl $OllamaUrl `
+                        -OutputTokens ([Math]::Min($requestOutputTokens, [int]$profile.retry_predict)) `
+                        -Temperature ([Math]::Min($OllamaTemperature, 0.2)) `
+                        -TimeoutSec ([Math]::Max($OllamaTimeoutSec, 240)) `
+                        -ContextTokens ([Math]::Min($OllamaContextTokens, [int]$profile.max_context)) `
+                        -DebugPromptPath $DebugPromptPath `
+                        -DebugLabel "chunk $chunkNumber validation-safe retry" `
+                        -RetryLevel 1
+                    if (Test-IntelligenceBriefUsable -Text $retrySummary) {
+                        $partialSummary = $retrySummary
+                    }
+                    else {
+                        Write-Warning "Validation-safe local AI retry was still unusable; deterministic fallback may be used later."
+                    }
+                }
+                catch {
+                    Write-Warning "Validation-safe local AI retry failed: $($_.Exception.Message)"
+                }
+            }
+
             $elapsed = (Get-Date) - $startedAt
             Write-Information "Finished chunk $chunkNumber in $([Math]::Round($elapsed.TotalSeconds, 1)) seconds" -InformationAction Continue
             $chunkSummaries.Add($partialSummary)
@@ -2566,18 +2715,20 @@ $($compactSummaries -join "`n`n---`n`n")
 "@.Trim()
 
                 try {
+                    $profile = Get-OllamaGenerationProfile -ModelName $OllamaModel
                     $startedAt = Get-Date
                     $combined = Invoke-OllamaSummary `
                         -InputText $compactPrompt `
                         -Instructions $baseInstructions `
                         -ModelName $OllamaModel `
                         -BaseUrl $OllamaUrl `
-                        -OutputTokens ([Math]::Min($resolvedFinalOutputTokens, 900)) `
+                        -OutputTokens ([Math]::Min($resolvedFinalOutputTokens, [int]$profile.retry_predict)) `
                         -Temperature $OllamaTemperature `
                         -TimeoutSec ([Math]::Max($OllamaTimeoutSec, 240)) `
-                        -ContextTokens $OllamaContextTokens `
+                        -ContextTokens ([Math]::Min($OllamaContextTokens, [int]$profile.max_context)) `
                         -DebugPromptPath $DebugPromptPath `
-                        -DebugLabel "compact final combine"
+                        -DebugLabel "compact final combine" `
+                        -RetryLevel 1
                     $elapsed = (Get-Date) - $startedAt
                     Write-Information "Finished compact final local AI combine step in $([Math]::Round($elapsed.TotalSeconds, 1)) seconds" -InformationAction Continue
                 }
@@ -2589,6 +2740,52 @@ $($compactSummaries -join "`n`n---`n`n")
                         -ModelName $OllamaModel `
                         -FailureMessage $secondFailure `
                         -SummaryStyle $Style
+                }
+            }
+
+            if ($Style -eq "IntelligenceBrief" -and -not (Test-IntelligenceBriefUsable -Text $combined)) {
+                Write-Warning "Final local AI combine output was structurally invalid. Retrying once with validation-safe compact synthesis."
+                $profile = Get-OllamaGenerationProfile -ModelName $OllamaModel
+                $compactSummariesForValidation = @(
+                    foreach ($partial in $chunkSummaries) {
+                        Limit-TextLength -Text $partial -MaxChars 900
+                    }
+                )
+                $validationCombinePrompt = @"
+Create the final Daily Media Intelligence Brief analysis body from these compact chunk summaries.
+Use only the chunk summaries. Do not describe prompt rules or the schema.
+Return Markdown with exactly these headings in this order:
+# DAILY MEDIA INTELLIGENCE BRIEF
+# 1. Executive Summary
+# 2. Top Stories Today
+# 5. Cross-Source Framing & Narrative Analysis
+# 9. Neutral Combined Summary
+
+Chunk summaries:
+$($compactSummariesForValidation -join "`n`n---`n`n")
+"@.Trim()
+                try {
+                    $retryCombined = Invoke-OllamaSummary `
+                        -InputText $validationCombinePrompt `
+                        -Instructions "Write the requested report body only. Do not mention instructions." `
+                        -ModelName $OllamaModel `
+                        -BaseUrl $OllamaUrl `
+                        -OutputTokens ([Math]::Min($resolvedFinalOutputTokens, [int]$profile.retry_predict)) `
+                        -Temperature ([Math]::Min($OllamaTemperature, 0.2)) `
+                        -TimeoutSec ([Math]::Max($OllamaTimeoutSec, 240)) `
+                        -ContextTokens ([Math]::Min($OllamaContextTokens, [int]$profile.max_context)) `
+                        -DebugPromptPath $DebugPromptPath `
+                        -DebugLabel "validation-safe final combine" `
+                        -RetryLevel 1
+                    if (Test-IntelligenceBriefUsable -Text $retryCombined) {
+                        $combined = $retryCombined
+                    }
+                    else {
+                        Write-Warning "Validation-safe final combine retry was still unusable; partial local AI fallback may be used."
+                    }
+                }
+                catch {
+                    Write-Warning "Validation-safe final combine retry failed: $($_.Exception.Message)"
                 }
             }
 
@@ -2645,7 +2842,6 @@ $($compactSummaries -join "`n`n---`n`n")
 
     return
 }
-
 if (-not $ApiKey) {
     $ApiKey = $env:OPENAI_API_KEY
 }
