@@ -1,4 +1,4 @@
-# Media Intelligence Project
+﻿# Media Intelligence Project
 
 ## 90-Day Media Behavior Observer
 ```
@@ -306,6 +306,23 @@ When `-KeepDebugFiles` is enabled, inspect:
 The reconciliation file and `final_narrative_state_YYYY-MM-DD.json` show each assembled candidate's authoritative `narrative_lane`: `Top Story`, `Supporting Narrative`, `Emerging Signal`, `Watchlist`, `Supporting Evidence`, `Orphan Monitoring`, or `Rejected`. Strong assembled candidates must either appear in the report or show a concrete validation blocker. Supporting evidence can now be attached to a stronger narrative without being promoted as its own top story.
 
 The quality dashboard includes `Narrative Strength & Ranking`, `Lane Consistency Check`, `Classification Leakage Audit`, and `Supporting Evidence Rescue` tables. These are meant to make lane contradictions, category leakage, and rescued supporting articles visible before the final PDF is trusted.
+
+## Narrative Authority Engine
+
+After narrative assembly, identity validation, evidence rescue, and strength scoring, the workflow now builds a single final court-of-record file:
+
+```text
+final_narrative_authority_YYYY-MM-DD.json
+```
+
+This file is the final source of truth for narrative status, lane, final title, article role, report usage, and evidence counts. It reconciles canonical/display title drift, blocks weak Top Story promotions, downgrades loose evidence rescues that do not match enough entity/geography/frame/event signals, and keeps evidence trace rows limited to Core Evidence or Supporting Evidence.
+
+When `-KeepDebugFiles` is enabled, inspect:
+
+- `final_narrative_authority_YYYY-MM-DD.json`
+- `narrative_authority_validation_debug_YYYY-MM-DD.csv`
+
+The quality dashboard includes `Narrative Authority Summary`, `Narrative Distance / Rescue Audit`, and `Final State Consistency` sections. If authority validation fails, the quality score is capped and the dashboard shows the failure reason so report, dashboard, utilization, and trace-map disagreements are visible before PDF trust.
 
 ## Narrative Identity Engine
 

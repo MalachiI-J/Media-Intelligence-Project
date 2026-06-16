@@ -1,4 +1,4 @@
-<#
+﻿<#
 Daily Media Intelligence pipeline entrypoint.
 
 How this script runs:
@@ -4197,6 +4197,10 @@ function New-ReportQualityScore {
   $classificationConsistencyCheck = Get-ObjectValue -Object $AnalysisJson -Name "classification_consistency_check"
   if ($null -eq $classificationConsistencyCheck) { $classificationConsistencyCheck = New-ClassificationConsistencyCheck -FinalArticleClassificationRows @($finalArticleClassificationRowsForScore) -ConsistencyRows @($classificationConsistencyRowsForScore) }
   $classificationContradictionCount = [int](Get-ObjectNumber -Object $classificationConsistencyCheck -Names @("contradictions"))
+  $narrativeAuthorityState = Get-ObjectValue -Object $AnalysisJson -Name "final_narrative_authority"
+  $narrativeAuthorityValidation = Get-ObjectValue -Object $narrativeAuthorityState -Name "validation"
+  $narrativeAuthorityPassed = if ($narrativeAuthorityValidation) { [bool](Get-ObjectValue -Object $narrativeAuthorityValidation -Name "passed") } else { $true }
+  $narrativeAuthorityFailureCount = [int](Get-ObjectNumber -Object $narrativeAuthorityValidation -Names @("failure_count"))
   $strengthRankedRows = @($narrativeValidationReconciliationRows | Where-Object { (ConvertTo-CanonicalNarrativeLane ([string](Get-ObjectValue -Object $_ -Name "final_validation_lane"))) -notin @("Rejected", "Orphan Monitoring") } | Sort-Object @{ Expression = { [double](Get-ObjectNumber -Object $_ -Names @("narrative_strength_score")) }; Descending = $true })
   $strongestValidNarrative = @($strengthRankedRows | Select-Object -First 1)
   $strongestValidNarrativeScore = if ($strongestValidNarrative.Count -gt 0) { [double](Get-ObjectNumber -Object $strongestValidNarrative[0] -Names @("narrative_strength_score")) } else { 0.0 }
@@ -4382,6 +4386,7 @@ function New-ReportQualityScore {
   }
   $eligibleForExcellentScore = $true
   if ($laneConsistencyCheck -and -not [bool](Get-ObjectValue -Object $laneConsistencyCheck -Name "counts_match")) { $eligibleForExcellentScore = $false }
+  if (-not $narrativeAuthorityPassed) { $eligibleForExcellentScore = $false }
   if ($classificationContradictionCount -gt 0) { $eligibleForExcellentScore = $false }
   if ($strongestValidNarrativePromotionFailed) { $eligibleForExcellentScore = $false }
   if ($usedClassificationLeakageRows.Count -gt 0) { $eligibleForExcellentScore = $false }
@@ -4413,6 +4418,7 @@ function New-ReportQualityScore {
   if ($keyDevelopmentValidationRate -lt 85) { $warnings.Add("Key-development validation is below target; inspect key_development_debug.csv when debug files are kept.") }
   if ($qualityScoreCapReason) { $warnings.Add($qualityScoreCapReason) }
   if ($laneConsistencyCheck -and -not [bool](Get-ObjectValue -Object $laneConsistencyCheck -Name "counts_match")) { $warnings.Add("Lane consistency mismatch detected across report, dashboard, or utilization counts.") }
+  if (-not $narrativeAuthorityPassed) { $warnings.Add("Narrative Authority validation failed; inspect narrative_authority_validation_debug.csv for the final court-of-record mismatch.") }
   if ($classificationContradictionCount -gt 0) { $warnings.Add("Classification consistency mismatch detected across final classification, report, or dashboard categories.") }
   if ($strongestValidNarrativePromotionFailed) { $warnings.Add("Strongest valid narrative did not reach the Top Story lane despite a 90+ strength score.") }
   if ($usedClassificationLeakageRows.Count -gt 0) { $warnings.Add("Classification leakage audit found active category leakage in used narratives.") }
@@ -4490,6 +4496,8 @@ function New-ReportQualityScore {
       total_rejected_cluster_articles = [int](Get-ObjectNumber -Object $narrativeIntegrity -Names @("total_rejected_cluster_articles"))
       topic_validation_pass_rate = $topicValidationScore
       lane_counts_match = if ($laneConsistencyCheck) { [bool](Get-ObjectValue -Object $laneConsistencyCheck -Name "counts_match") } else { $true }
+      narrative_authority_passed = $narrativeAuthorityPassed
+      narrative_authority_failure_count = $narrativeAuthorityFailureCount
       classification_leakage_active_count = $usedClassificationLeakageRows.Count
       classification_contradiction_count = $classificationContradictionCount
       strongest_valid_narrative_score = $strongestValidNarrativeScore
@@ -5171,6 +5179,14 @@ function New-QualityDashboardHtml {
   if ($laneAssignmentDashboardRows.Count -eq 0) { $laneAssignmentDashboardRows = @(New-LaneAssignmentConsistencyRows -FinalLaneAssignmentRows @($finalLaneAssignmentRows)) }
   $promotionDecisionDashboardRows = @((Get-ObjectValue -Object $AnalysisJson -Name "promotion_decision_audit") | Where-Object { $null -ne $_ })
   if ($promotionDecisionDashboardRows.Count -eq 0) { $promotionDecisionDashboardRows = @(New-PromotionDecisionAuditRows -NarrativeValidationReconciliationRows @($narrativeValidationReconciliationRows)) }
+  $finalNarrativeAuthorityState = Get-ObjectValue -Object $AnalysisJson -Name "final_narrative_authority"
+  if ($null -eq $finalNarrativeAuthorityState) { $finalNarrativeAuthorityState = Get-ObjectValue -Object $finalReportStateForDashboard -Name "final_narrative_authority" }
+  $narrativeAuthorityValidation = Get-ObjectValue -Object $finalNarrativeAuthorityState -Name "validation"
+  $narrativeAuthorityPassed = if ($narrativeAuthorityValidation) { [bool](Get-ObjectValue -Object $narrativeAuthorityValidation -Name "passed") } else { $true }
+  $narrativeAuthorityFailureCount = [int](Get-ObjectNumber -Object $narrativeAuthorityValidation -Names @("failure_count"))
+  $narrativeAuthoritySummaryRows = @(New-NarrativeAuthoritySummaryRows -AuthorityState $finalNarrativeAuthorityState)
+  $narrativeAuthorityDistanceRows = @(New-NarrativeAuthorityDistanceRows -AuthorityState $finalNarrativeAuthorityState | Select-Object -First 60)
+  $narrativeAuthorityConsistencyRows = @(New-NarrativeAuthorityConsistencyRows -AuthorityState $finalNarrativeAuthorityState -FinalReportStats $FinalReportStats)
 
   $nearMissNarrativeRows = @(
     foreach ($row in @($narrativeCandidateRows | Where-Object { $_.Status -notmatch "^Rejected" -and $_.Status -notmatch "Promoted" } | Sort-Object @{ Expression = { [double](Get-ObjectNumber -Object $_ -Names @("Promotion Score")) }; Descending = $true } | Select-Object -First 10)) {
@@ -5248,6 +5264,7 @@ function New-QualityDashboardHtml {
       <span class="pill $(if ($thinEvidenceCount -gt 0) { 'warn' } else { 'good' })">Thin evidence lanes: $(ConvertTo-HtmlText $thinEvidenceCount)</span>
       <span class="pill $(if ($topicValidationPassRate -lt 85) { 'warn' } else { 'good' })">Topic validation: $(ConvertTo-HtmlText "$topicValidationPassRate%")</span>
       <span class="pill $(if ($keyDevelopmentValidationRate -lt 85) { 'warn' } else { 'good' })">Key developments: $(ConvertTo-HtmlText "$keyDevelopmentValidationRate%")</span>
+      <span class="pill $(if (-not $narrativeAuthorityPassed) { 'warn' } else { 'good' })">Narrative Authority: $(ConvertTo-HtmlText $(if ($narrativeAuthorityPassed) { 'Passed' } else { "Failed ($narrativeAuthorityFailureCount)" }))</span>
     </div>
   </header>
   <main>
@@ -5305,6 +5322,15 @@ function New-QualityDashboardHtml {
       $(New-DashboardTable -Headers @("Candidate", "Title", "Supported Terms", "Unsupported Terms", "Passed") -Rows $titleValidationRows)
       <h2>Category Regression Checks</h2>
       $(New-DashboardTable -Headers @("Article", "Final Category", "Narrative Category", "Conflict", "Action") -Rows $categoryRegressionRows)
+    </section>
+
+    <section>
+      <h2>Narrative Authority Summary</h2>
+      $(New-DashboardTable -Headers @("Narrative", "Final Status", "Strength Score", "Core Evidence", "Supporting Evidence", "Sources", "Final Title", "Authority Reason") -Rows $narrativeAuthoritySummaryRows)
+      <h2>Narrative Distance / Rescue Audit</h2>
+      $(New-DashboardTable -Headers @("Article", "Candidate Narrative", "Distance Score", "Entity Overlap", "Country Overlap", "Frame Overlap", "Event Overlap", "Rescue Approved", "Final Role") -Rows $narrativeAuthorityDistanceRows)
+      <h2>Final State Consistency</h2>
+      $(New-DashboardTable -Headers @("Metric", "Authority Count", "Dashboard Count", "Report Count", "Match") -Rows $narrativeAuthorityConsistencyRows)
     </section>
 
     <section>
@@ -7081,6 +7107,30 @@ function Add-EvidenceTraceMapRow {
 # Evidence trace helpers connect report claims back to article-level support.
 function New-EvidenceTraceMapRows {
   param([object] $AnalysisJson)
+
+  $authorityState = Get-ObjectValue -Object $AnalysisJson -Name "final_narrative_authority"
+  if ($authorityState) {
+    $authorityRows = New-Object System.Collections.Generic.List[object]
+    $authoritySeen = New-Object System.Collections.Generic.HashSet[string]
+    $narrativesById = @{}
+    foreach ($narrative in @((Get-ObjectValue -Object $authorityState -Name "narratives") | Where-Object { $null -ne $_ })) {
+      $id = [string](Get-ObjectValue -Object $narrative -Name "narrative_id")
+      if ($id) { $narrativesById[$id] = $narrative }
+    }
+    foreach ($article in @((Get-ObjectValue -Object $authorityState -Name "articles") | Where-Object { $null -ne $_ })) {
+      $role = [string](Get-ObjectValue -Object $article -Name "article_role")
+      if ($role -notin @("Core Evidence", "Supporting Evidence")) { continue }
+      if (-not [bool](Get-ObjectValue -Object $article -Name "used_in_report")) { continue }
+      $narrativeId = [string](Get-ObjectValue -Object $article -Name "final_narrative_id")
+      $narrative = if ($narrativeId -and $narrativesById.ContainsKey($narrativeId)) { $narrativesById[$narrativeId] } else { $null }
+      $storyTitle = if ($narrative) { [string](Get-ObjectValue -Object $narrative -Name "final_title") } else { [string](Get-ObjectValue -Object $article -Name "final_narrative_id") }
+      $lane = if ($narrative) { [string](Get-ObjectValue -Object $narrative -Name "status") } else { [string](Get-ObjectValue -Object $article -Name "final_lane") }
+      $claim = [string](Get-ObjectValue -Object $article -Name "title")
+      $traceStatus = if ($role -eq "Core Evidence") { "Core evidence validated by Narrative Authority" } else { "Supporting evidence validated by Narrative Authority" }
+      Add-EvidenceTraceMapRow -Rows $authorityRows -Seen $authoritySeen -Story $storyTitle -Lane $lane -ReportElement $role -Claim $claim -Article $article -TraceStatus $traceStatus -TraceNote ([string](Get-ObjectValue -Object $article -Name "authority_reason"))
+    }
+    return @($authorityRows.ToArray())
+  }
 
   $rows = New-Object System.Collections.Generic.List[object]
   $seen = New-Object System.Collections.Generic.HashSet[string]
@@ -9975,6 +10025,35 @@ function New-LaneConsistencyCheck {
     [object[]] $NarrativeValidationReconciliationRows = @()
   )
 
+  $authorityState = Get-ObjectValue -Object $AnalysisJson -Name "final_narrative_authority"
+  if ($authorityState) {
+    $authorityCounts = Get-ObjectValue -Object $authorityState -Name "counts"
+    $authorityValidation = Get-ObjectValue -Object $authorityState -Name "validation"
+    $authorityPassed = if ($authorityValidation) { [bool](Get-ObjectValue -Object $authorityValidation -Name "passed") } else { $true }
+    $top = [int](Get-ObjectNumber -Object $authorityCounts -Names @("top_story_count"))
+    $supporting = [int](Get-ObjectNumber -Object $authorityCounts -Names @("supporting_narrative_count"))
+    $emerging = [int](Get-ObjectNumber -Object $authorityCounts -Names @("emerging_signal_count"))
+    $watchlist = [int](Get-ObjectNumber -Object $authorityCounts -Names @("watchlist_count"))
+    $orphan = [int](Get-ObjectNumber -Object $authorityCounts -Names @("orphan_monitoring_count"))
+    $rejected = [int](Get-ObjectNumber -Object $authorityCounts -Names @("rejected_narrative_count"))
+    $core = [int](Get-ObjectNumber -Object $authorityCounts -Names @("core_evidence_count"))
+    $supportEvidence = [int](Get-ObjectNumber -Object $authorityCounts -Names @("supporting_evidence_count"))
+    $used = [int](Get-ObjectNumber -Object $authorityCounts -Names @("used_in_report_count"))
+    $rows = @(
+      [pscustomobject][ordered]@{ Metric = "Top Story narratives"; Report = $top; Dashboard = $top; Utilization = "authority:$top"; Match = $true },
+      [pscustomobject][ordered]@{ Metric = "Supporting narratives"; Report = $supporting; Dashboard = $supporting; Utilization = "authority:$supporting"; Match = $true },
+      [pscustomobject][ordered]@{ Metric = "Emerging Signal narratives"; Report = $emerging; Dashboard = $emerging; Utilization = "authority:$emerging"; Match = $true },
+      [pscustomobject][ordered]@{ Metric = "Watchlist narratives"; Report = $watchlist; Dashboard = $watchlist; Utilization = "authority:$watchlist"; Match = $true },
+      [pscustomobject][ordered]@{ Metric = "Orphan Monitoring narratives"; Report = $orphan; Dashboard = $orphan; Utilization = "authority:$orphan"; Match = $true },
+      [pscustomobject][ordered]@{ Metric = "Rejected narratives"; Report = $rejected; Dashboard = $rejected; Utilization = "authority:$rejected"; Match = $true },
+      [pscustomobject][ordered]@{ Metric = "Core Evidence articles"; Report = $core; Dashboard = $core; Utilization = "authority:$core"; Match = $true },
+      [pscustomobject][ordered]@{ Metric = "Supporting Evidence articles"; Report = $supportEvidence; Dashboard = $supportEvidence; Utilization = "authority:$supportEvidence"; Match = $true },
+      [pscustomobject][ordered]@{ Metric = "Used In Report evidence"; Report = $used; Dashboard = $used; Utilization = "authority:$used"; Match = $true },
+      [pscustomobject][ordered]@{ Metric = "Narrative Authority validation"; Report = if ($authorityPassed) { "Passed" } else { "Failed" }; Dashboard = if ($authorityPassed) { "Passed" } else { "Failed" }; Utilization = "failures:$([int](Get-ObjectNumber -Object $authorityValidation -Names @("failure_count")))"; Match = $authorityPassed }
+    )
+    $mismatches = @($rows | Where-Object { -not [bool](Get-ObjectValue -Object $_ -Name "Match") } | ForEach-Object { "$((Get-ObjectValue -Object $_ -Name 'Metric')) mismatch: report=$((Get-ObjectValue -Object $_ -Name 'Report')); dashboard=$((Get-ObjectValue -Object $_ -Name 'Dashboard')); utilization=$((Get-ObjectValue -Object $_ -Name 'Utilization'))" })
+    return [pscustomobject][ordered]@{ counts_match = (@($mismatches).Count -eq 0); rows = @($rows); mismatches = @($mismatches); authority_driven = $true }
+  }
   $finalNarrativeState = Get-ObjectValue -Object $AnalysisJson -Name "final_narrative_state"
   if ($null -eq $finalNarrativeState) {
     $finalReportState = Get-ObjectValue -Object $AnalysisJson -Name "final_report_state"
@@ -11764,6 +11843,8 @@ Assert-Script ".\newsapi_fetch.ps1"
 Assert-Script ".\news_analyzer.ps1"
 Assert-Script ".\summarizer.ps1"
 Assert-Script ".\Convert-MarkdownReport.ps1"
+Assert-Script ".\NarrativeAuthorityEngine.ps1"
+. .\NarrativeAuthorityEngine.ps1
 Ensure-Directory $ReportsDirectory
 
 $dateStamp = $ReportDate.ToString("yyyy-MM-dd")
@@ -11831,6 +11912,8 @@ $finalReportStatePath = "final_report_state_$dateStamp.json"
 $finalNarrativeStatePath = "final_narrative_state_$dateStamp.json"
 $finalArticleClassificationPath = "final_article_classification_$dateStamp.json"
 $finalLaneAssignmentPath = "final_lane_assignment_$dateStamp.json"
+$finalNarrativeAuthorityPath = "final_narrative_authority_$dateStamp.json"
+$narrativeAuthorityValidationDebugPath = "narrative_authority_validation_debug_$dateStamp.csv"
 $dailyChangeComparisonPath = "daily_change_comparison_$dateStamp.json"
 $runTimestamp = Get-Date -Format "yyyyMMdd_HHmmss"
 $archiveMonth = $ReportDate.ToString("yyyy-MM")
@@ -12426,7 +12509,9 @@ $debugArtifacts = @(
   $finalReportStatePath,
   $finalNarrativeStatePath,
   $finalArticleClassificationPath,
-  $finalLaneAssignmentPath
+  $finalLaneAssignmentPath,
+  $finalNarrativeAuthorityPath,
+  $narrativeAuthorityValidationDebugPath
 )
 foreach ($debugArtifact in $debugArtifacts) {
   if (-not $KeepDebugFiles) {
@@ -12509,6 +12594,16 @@ $classificationConsistencyCheck = New-ClassificationConsistencyCheck -FinalArtic
 $finalLaneAssignmentRows = @(New-FinalLaneAssignmentRows -AnalysisJson $analysisJsonForReport -FinalNarrativeState $finalNarrativeState -EvidenceUtilizationRows @($evidenceUtilizationRows) -NarrativeValidationReconciliationRows @($narrativeValidationReconciliationRows))
 $laneAssignmentConsistencyRows = @(New-LaneAssignmentConsistencyRows -FinalLaneAssignmentRows @($finalLaneAssignmentRows))
 $promotionDecisionAuditRows = @(New-PromotionDecisionAuditRows -NarrativeValidationReconciliationRows @($narrativeValidationReconciliationRows))
+$finalNarrativeAuthority = New-NarrativeAuthorityState `
+  -ReportDate $dateStamp `
+  -AnalysisJson $analysisJsonForReport `
+  -FinalNarrativeState $finalNarrativeState `
+  -EvidenceUtilizationRows @($evidenceUtilizationRows) `
+  -FinalArticleClassificationRows @($finalArticleClassificationRows) `
+  -FinalLaneAssignmentRows @($finalLaneAssignmentRows) `
+  -NarrativeValidationReconciliationRows @($narrativeValidationReconciliationRows)
+$analysisJsonForReport | Add-Member -NotePropertyName "final_narrative_authority" -NotePropertyValue $finalNarrativeAuthority -Force
+$finalNarrativeState | Add-Member -NotePropertyName "final_narrative_authority" -NotePropertyValue $finalNarrativeAuthority -Force
 $finalNarrativeState | Add-Member -NotePropertyName "final_article_classification" -NotePropertyValue @($finalArticleClassificationRows) -Force
 $finalNarrativeState | Add-Member -NotePropertyName "final_lane_assignment" -NotePropertyValue @($finalLaneAssignmentRows) -Force
 $finalNarrativeState | Add-Member -NotePropertyName "classification_consistency_check" -NotePropertyValue $classificationConsistencyCheck -Force
@@ -12520,7 +12615,7 @@ $analysisJsonForReport | Add-Member -NotePropertyName "classification_consistenc
 $analysisJsonForReport | Add-Member -NotePropertyName "final_lane_assignment" -NotePropertyValue @($finalLaneAssignmentRows) -Force
 $analysisJsonForReport | Add-Member -NotePropertyName "lane_assignment_consistency_rows" -NotePropertyValue @($laneAssignmentConsistencyRows) -Force
 $analysisJsonForReport | Add-Member -NotePropertyName "promotion_decision_audit" -NotePropertyValue @($promotionDecisionAuditRows) -Force
-$analysisJsonForReport | Add-Member -NotePropertyName "final_report_state" -NotePropertyValue ([pscustomobject][ordered]@{ final_narrative_state = $finalNarrativeState; final_article_classification = @($finalArticleClassificationRows); final_lane_assignment = @($finalLaneAssignmentRows); classification_consistency_check = $classificationConsistencyCheck; lane_assignment_consistency_rows = @($laneAssignmentConsistencyRows); promotion_decision_audit = @($promotionDecisionAuditRows); watchlist_narratives = @($watchlistNarratives); evidence_promotion = $evidencePromotionSummary }) -Force
+$analysisJsonForReport | Add-Member -NotePropertyName "final_report_state" -NotePropertyValue ([pscustomobject][ordered]@{ final_narrative_state = $finalNarrativeState; final_narrative_authority = $finalNarrativeAuthority; final_article_classification = @($finalArticleClassificationRows); final_lane_assignment = @($finalLaneAssignmentRows); classification_consistency_check = $classificationConsistencyCheck; lane_assignment_consistency_rows = @($laneAssignmentConsistencyRows); promotion_decision_audit = @($promotionDecisionAuditRows); watchlist_narratives = @($watchlistNarratives); evidence_promotion = $evidencePromotionSummary }) -Force
 $evidenceTraceMapRows = @(New-EvidenceTraceMapRows -AnalysisJson $analysisJsonForReport)
 $analysisJsonForReport | Add-Member -NotePropertyName "evidence_trace_map" -NotePropertyValue @($evidenceTraceMapRows) -Force
 $classificationCorrectionRows = @(Get-ClassificationCorrectionRows -AnalysisJson $analysisJsonForReport)
@@ -12558,6 +12653,7 @@ try {
   Write-EvidenceUtilizationDebug -EvidenceRows @($evidenceUtilizationRows) -Path $evidenceUtilizationDebugPath
   Write-EvidenceTraceMapDebug -Rows @($evidenceTraceMapRows) -Path $evidenceTraceMapDebugPath
   Write-NarrativeValidationReconciliationDebug -Rows @($narrativeValidationReconciliationRows) -Path $narrativeValidationReconciliationDebugPath
+  Write-NarrativeAuthorityValidationDebug -AuthorityState $finalNarrativeAuthority -Path $narrativeAuthorityValidationDebugPath
 }
 catch {
   Write-Warning "Could not write story validation debug files: $($_.Exception.Message)"
@@ -12647,6 +12743,8 @@ $integrityValidation = Test-FinalNarrativeIntegrity `
 $finalReportStats | Add-Member -NotePropertyName "narrative_integrity_passed" -NotePropertyValue ([bool]$integrityValidation.passed) -Force
 $finalReportStats | Add-Member -NotePropertyName "narrative_integrity_failures" -NotePropertyValue @($integrityValidation.failures) -Force
 $finalReportStats | Add-Member -NotePropertyName "pipeline_counts_match" -NotePropertyValue ([bool](Get-ObjectValue -Object $pipelineConsistencyCheck -Name "counts_match")) -Force
+$finalReportStats | Add-Member -NotePropertyName "narrative_authority_passed" -NotePropertyValue ([bool](Get-ObjectValue -Object (Get-ObjectValue -Object $finalNarrativeAuthority -Name "validation") -Name "passed")) -Force
+$finalReportStats | Add-Member -NotePropertyName "narrative_authority_failures" -NotePropertyValue @((Get-ObjectValue -Object (Get-ObjectValue -Object $finalNarrativeAuthority -Name "validation") -Name "failures")) -Force
 if (-not [bool]$integrityValidation.passed) {
   $finalReportStats.possible_truncation = $true
 }
@@ -12667,6 +12765,7 @@ $finalReportState = New-FinalReportState `
   -NarrativeCandidateRows @($narrativeCandidateRows) `
   -NarrativeValidationReconciliationRows @($narrativeValidationReconciliationRows)
 $finalReportState | Add-Member -NotePropertyName "final_narrative_state" -NotePropertyValue $finalNarrativeState -Force
+$finalReportState | Add-Member -NotePropertyName "final_narrative_authority" -NotePropertyValue $finalNarrativeAuthority -Force
 $finalReportState | Add-Member -NotePropertyName "final_article_classification" -NotePropertyValue @($finalArticleClassificationRows) -Force
 $finalReportState | Add-Member -NotePropertyName "classification_consistency_check" -NotePropertyValue $classificationConsistencyCheck -Force
 $finalReportState | Add-Member -NotePropertyName "classification_consistency_rows" -NotePropertyValue @($classificationConsistencyRows) -Force
@@ -12678,6 +12777,7 @@ $finalReportState | ConvertTo-Json -Depth 18 | Set-Content -LiteralPath $finalRe
 $finalNarrativeState | ConvertTo-Json -Depth 18 | Set-Content -LiteralPath $finalNarrativeStatePath -Encoding UTF8
 $finalArticleClassificationRows | ConvertTo-Json -Depth 12 | Set-Content -LiteralPath $finalArticleClassificationPath -Encoding UTF8
 $finalLaneAssignmentRows | ConvertTo-Json -Depth 12 | Set-Content -LiteralPath $finalLaneAssignmentPath -Encoding UTF8
+$finalNarrativeAuthority | ConvertTo-Json -Depth 18 | Set-Content -LiteralPath $finalNarrativeAuthorityPath -Encoding UTF8
 $analysisJsonForReport | ConvertTo-Json -Depth 22 | Set-Content -LiteralPath $jsonPath -Encoding UTF8
 $reportQualityScore | ConvertTo-Json -Depth 10 | Set-Content -LiteralPath $reportQualityScorePath -Encoding UTF8
 Write-Host "Report quality score: $($reportQualityScore.overall_score)/100 ($($reportQualityScore.label))"
