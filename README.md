@@ -35,6 +35,19 @@ Tune Fast/Medium/Long there instead of editing the large PowerShell script. You 
 ## Engine Modules
 `daily_free_news.ps1` is still the one-command daily orchestrator. It loads focused engine files for parts of the workflow that need their own review surface:
 
+- `ProfileEngine.ps1` loads Fast/Medium/Long and custom profile defaults.
+- `UtilityEngine.ps1` provides shared row/object/text/evidence cleanup helpers.
+- `LocalAiEngine.ps1` runs the Ollama preflight check.
+- `SourceRegistryEngine.ps1` defines source metadata and normalizes combined article rows.
+- `PreAiRecordQualityEngine.ps1` applies pre-AI PowerShell quality scoring and record limits.
+- `ClassificationEngine.ps1` owns article category confidence, corrections, and leakage audits.
+- `NarrativeIdentityEngine.ps1` owns narrative naming, identity matching, evidence strength, and integrity gates.
+- `HistoricalBehaviorEngine.ps1` adds daily-change and source-behavior baseline context.
+- `EvidenceTraceEngine.ps1` connects report claims back to article-level evidence.
+- `DebugOutputEngine.ps1` writes CSV debug artifacts for quality and validation decisions.
+- `OllamaInputEngine.ps1` validates structured local-AI input before generation.
+- `EvidenceRoutingEngine.ps1` assigns retained articles to evidence lanes and promotion watchlists.
+- `FinalStateEngine.ps1` builds final narrative/report state authority objects.
 - `ArchiveEngine.ps1` writes run archives and behavior-engine history inputs.
 - `ReportQualityEngine.ps1` calculates the dashboard score, component scores, warnings, and hard quality caps.
 - `QualityDashboardEngine.ps1` renders the HTML quality dashboard from the final pipeline state.
