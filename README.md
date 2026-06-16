@@ -1,4 +1,4 @@
-﻿# Media Intelligence Project
+# Media Intelligence Project
 
 ## 90-Day Media Behavior Observer
 ```
@@ -31,6 +31,20 @@ config\report_profiles.json
 ```
 
 Tune Fast/Medium/Long there instead of editing the large PowerShell script. You can also add a custom profile name in that file and run it with `-Profile YourProfileName`.
+
+## Engine Modules
+`daily_free_news.ps1` is still the one-command daily orchestrator. It loads focused engine files for parts of the workflow that need their own review surface:
+
+- `ArchiveEngine.ps1` writes run archives and behavior-engine history inputs.
+- `ReportQualityEngine.ps1` calculates the dashboard score, component scores, warnings, and hard quality caps.
+- `QualityDashboardEngine.ps1` renders the HTML quality dashboard from the final pipeline state.
+- `ReportAssemblyEngine.ps1` merges AI analysis with deterministic report sections and validates final Markdown structure.
+- `AppendixEngine.ps1` selects and renders compact appendix evidence that passed final filters.
+- `SecondaryDevelopmentsEngine.ps1` renders monitored secondary, emerging, and watchlist developments without weakening Top Story gates.
+- `RunHealthEngine.ps1` writes the run-health JSON/text summaries after each daily run.
+- `NarrativeAuthorityEngine.ps1` owns final narrative identity, strength, promotion, and lane authority.
+
+This split makes the project easier to inspect without changing the commands you run each day.
 
 ### Fast Profile
 Best for quick checks and smaller reports. Defaults to `phi3`, but you can override the model.
