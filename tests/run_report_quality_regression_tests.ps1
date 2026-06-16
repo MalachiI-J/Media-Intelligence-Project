@@ -1,4 +1,4 @@
-﻿<#
+<#
 PowerShell regression suite for the daily report assembly logic.
 
 These tests load selected functions from the main scripts without running a full
@@ -58,6 +58,25 @@ $functionText = ($ast.FindAll({ param($node) $node -is [System.Management.Automa
     $_.Extent.Text
   }) -join "`n`n"
 . ([scriptblock]::Create($functionText))
+# Load extracted engine modules after the daily helper functions so tests use production scoring logic.
+$reportQualityScript = Join-Path -Path $projectRoot -ChildPath "ReportQualityEngine.ps1"
+$reportQualityParseErrors = $null
+$reportQualityTokens = $null
+$reportQualityAst = [System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path $reportQualityScript).Path, [ref]$reportQualityTokens, [ref]$reportQualityParseErrors)
+Assert-True -Condition ($reportQualityParseErrors.Count -eq 0) -Message "ReportQualityEngine.ps1 failed to parse."
+$reportQualityFunctionText = ($reportQualityAst.FindAll({ param($node) $node -is [System.Management.Automation.Language.FunctionDefinitionAst] }, $true) | ForEach-Object {
+    $_.Extent.Text
+  }) -join "`n`n"
+. ([scriptblock]::Create($reportQualityFunctionText))
+$qualityDashboardScript = Join-Path -Path $projectRoot -ChildPath "QualityDashboardEngine.ps1"
+$qualityDashboardParseErrors = $null
+$qualityDashboardTokens = $null
+$qualityDashboardAst = [System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path $qualityDashboardScript).Path, [ref]$qualityDashboardTokens, [ref]$qualityDashboardParseErrors)
+Assert-True -Condition ($qualityDashboardParseErrors.Count -eq 0) -Message "QualityDashboardEngine.ps1 failed to parse."
+$qualityDashboardFunctionText = ($qualityDashboardAst.FindAll({ param($node) $node -is [System.Management.Automation.Language.FunctionDefinitionAst] }, $true) | ForEach-Object {
+    $_.Extent.Text
+  }) -join "`n`n"
+. ([scriptblock]::Create($qualityDashboardFunctionText))
 
 $summarizerScript = Join-Path -Path $projectRoot -ChildPath "summarizer.ps1"
 $summarizerParseErrors = $null
@@ -69,6 +88,25 @@ $summarizerFunctionText = ($summarizerAst.FindAll({ param($node) $node -is [Syst
     $_.Extent.Text
   }) -join "`n`n"
 . ([scriptblock]::Create($summarizerFunctionText))
+# Load the extracted workflow engines after summarizer helpers so tests mirror production behavior.
+$extractedEngineScripts = @(
+  "ArchiveEngine.ps1",
+  "ReportAssemblyEngine.ps1",
+  "AppendixEngine.ps1",
+  "SecondaryDevelopmentsEngine.ps1",
+  "RunHealthEngine.ps1"
+)
+foreach ($engineScriptName in $extractedEngineScripts) {
+  $engineScript = Join-Path -Path $projectRoot -ChildPath $engineScriptName
+  $engineParseErrors = $null
+  $engineTokens = $null
+  $engineAst = [System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path $engineScript).Path, [ref]$engineTokens, [ref]$engineParseErrors)
+  Assert-True -Condition ($engineParseErrors.Count -eq 0) -Message "$engineScriptName failed to parse."
+  $engineFunctionText = ($engineAst.FindAll({ param($node) $node -is [System.Management.Automation.Language.FunctionDefinitionAst] }, $true) | ForEach-Object {
+      $_.Extent.Text
+    }) -join "`n`n"
+  . ([scriptblock]::Create($engineFunctionText))
+}
 
 $authorityScript = Join-Path -Path $projectRoot -ChildPath "NarrativeAuthorityEngine.ps1"
 $authorityParseErrors = $null
