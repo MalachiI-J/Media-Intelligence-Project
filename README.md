@@ -24,6 +24,14 @@ ollama pull llama3.1:8b
 ## Report Profiles
 Use report profiles for the normal daily workflow. Profiles apply the usual source, record, and local-AI settings automatically; any parameter you pass explicitly still overrides the profile default.
 
+Profile defaults live in:
+
+```text
+config\report_profiles.json
+```
+
+Tune Fast/Medium/Long there instead of editing the large PowerShell script. You can also add a custom profile name in that file and run it with `-Profile YourProfileName`.
+
 ### Fast Profile
 Best for quick checks and smaller reports. Defaults to `phi3`, but you can override the model.
 
@@ -57,6 +65,13 @@ Explicit parameters win over profile defaults:
 ```powershell
 .\daily_free_news.ps1 -Profile Medium -UseNewsApi -UseLocalAi -MaxQualityRecords 30 -OllamaModel llama3.1:8b
 ```
+
+### Use A Different Profile Config
+
+```powershell
+.\daily_free_news.ps1 -Profile Medium -ReportProfilesPath .\config\report_profiles.local.json -UseNewsApi -UseLocalAi
+```
+
 ## Local AI Reliability
 
 Daily local-AI runs now perform an Ollama preflight before scraping starts. The workflow checks that Ollama is responding, confirms the requested model is installed, and sends a tiny generation request so failures are caught before the scraper spends time collecting articles.
@@ -166,6 +181,31 @@ To skip automatic Failure Doctor generation during a daily run:
 ```
 
 Failure Doctor is deterministic. It does not call Ollama, scrape websites, or make political/ideological judgments.
+
+## Report Archive Index
+
+Successful daily runs automatically refresh a single landing page for saved report artifacts:
+
+```text
+NewsReports\index.html
+NewsReports\report_archive_index.json
+```
+
+Open `NewsReports\index.html` when you want to browse past runs. It links each available report date to the PDF, quality dashboard, source health dashboard, Failure Doctor output, run health summary, archived source records, and quality JSON. It also shows the average score, best run, lowest run, 90+ score count, and missing-artifact flags.
+
+Manual refresh command:
+
+```powershell
+.\report_archive_index.ps1 -ReportsDirectory .\NewsReports -NewsArchiveDirectory .\NewsArchive
+```
+
+To skip automatic archive-index refresh during a daily run:
+
+```powershell
+.\daily_free_news.ps1 -Profile Medium -UseNewsApi -UseLocalAi -NoReportArchiveIndex
+```
+
+The archive index is deterministic. It only scans saved local artifacts and does not scrape websites, call NewsAPI, or call Ollama.
 
 ## Quality Regression Tests
 

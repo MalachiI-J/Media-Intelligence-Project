@@ -18,8 +18,8 @@ param(
   [datetime] $ReportDate = (Get-Date).Date,
 
   [switch] $Fast,
-  [ValidateSet("Fast", "Medium", "Long")]
   [string] $Profile = "",
+  [string] $ReportProfilesPath = "config\report_profiles.json",
   [switch] $UseNewsApi,
   [switch] $NewsApiOnly,
   [switch] $UseLocalAi,
@@ -72,6 +72,7 @@ param(
   [switch] $NoQualityTrends,
   [switch] $NoSourceHealth,
   [switch] $NoFailureDoctor,
+  [switch] $NoReportArchiveIndex,
   [switch] $NoOpen,
   [switch] $KeepIntermediate,
   [switch] $KeepDebugFiles,
@@ -100,84 +101,89 @@ function Assert-Script {
   }
 }
 
-# Report profiles centralize the Fast/Medium/Long defaults so daily commands stay short.
+# Report profiles centralize Fast/Medium/Long defaults so daily commands stay short and tuning stays out of the main script.
+function Resolve-ReportProfilesPath {
+  param([string] $Path)
+
+  if ([string]::IsNullOrWhiteSpace($Path)) { $Path = "config\report_profiles.json" }
+  if ([System.IO.Path]::IsPathRooted($Path)) { return $Path }
+  $root = if ($PSScriptRoot) { $PSScriptRoot } else { (Get-Location).Path }
+  return (Join-Path -Path $root -ChildPath $Path)
+}
+
+function Get-ReportProfileSettableKeys {
+  return @(
+    "OllamaModel",
+    "MaxArticlesPerSource",
+    "MaxArticleChars",
+    "HomepageTimeoutSec",
+    "ArticleTimeoutSec",
+    "Delay",
+    "NewsApiPageSize",
+    "NewsApiSources",
+    "UseExpandedSources",
+    "UseFinancialSources",
+    "UseInternationalSources",
+    "UsePolicySources",
+    "UseMetadataSources",
+    "MaxTotalRecords",
+    "MaxQualityRecords",
+    "NewsQualityMinScore",
+    "DisableNewsQualityFilter",
+    "AnalysisTopItems",
+    "ReportArticleExcerptChars",
+    "MaxAppendixRecords",
+    "DisablePythonPreprocessing",
+    "AllowPythonModelDownload",
+    "PythonEmbeddingModel",
+    "PythonClusterThreshold",
+    "LocalAiMaxInputChars",
+    "LocalAiMaxPreparedChars",
+    "LocalAiMaxChunks",
+    "LocalAiMaxOutputTokens",
+    "LocalAiFinalOutputTokens",
+    "LocalAiMaxFieldChars",
+    "LocalAiContextTokens",
+    "OllamaTimeoutSec"
+  )
+}
+
 function Get-ReportProfileDefaults {
   param(
-    [ValidateSet("Fast", "Medium", "Long")]
-    [string] $Profile
+    [string] $Profile,
+    [string] $ProfilesPath = "config\report_profiles.json"
   )
 
-  switch ($Profile) {
-    "Fast" {
-      return [ordered]@{
-        OllamaModel = "phi3"
-        MaxArticlesPerSource = 4
-        MaxArticleChars = 4000
-        NewsApiPageSize = 15
-        AnalysisTopItems = 6
-        MaxQualityRecords = 20
-        ReportArticleExcerptChars = 300
-        MaxAppendixRecords = 15
-        LocalAiMaxInputChars = 8000
-        LocalAiMaxPreparedChars = 8000
-        LocalAiMaxChunks = 2
-        LocalAiMaxOutputTokens = 1000
-        LocalAiFinalOutputTokens = 4200
-        LocalAiMaxFieldChars = 650
-        OllamaTimeoutSec = 180
-        MaxTotalRecords = 25
-      }
-    }
-    "Medium" {
-      return [ordered]@{
-        OllamaModel = "llama3.1:8b"
-        UseExpandedSources = $true
-        UseInternationalSources = $true
-        UseFinancialSources = $true
-        UsePolicySources = $true
-        MaxArticlesPerSource = 5
-        MaxTotalRecords = 35
-        MaxQualityRecords = 25
-        MaxArticleChars = 7000
-        NewsApiPageSize = 25
-        AnalysisTopItems = 10
-        ReportArticleExcerptChars = 360
-        MaxAppendixRecords = 18
-        LocalAiMaxInputChars = 14000
-        LocalAiMaxPreparedChars = 14000
-        LocalAiMaxChunks = 1
-        LocalAiMaxOutputTokens = 2200
-        LocalAiFinalOutputTokens = 5500
-        LocalAiMaxFieldChars = 1000
-        OllamaTimeoutSec = 900
-      }
-    }
-    "Long" {
-      return [ordered]@{
-        OllamaModel = "llama3.1:8b"
-        UseExpandedSources = $true
-        UseInternationalSources = $true
-        UseFinancialSources = $true
-        UsePolicySources = $true
-        UseMetadataSources = $true
-        MaxArticlesPerSource = 6
-        MaxTotalRecords = 50
-        MaxQualityRecords = 30
-        MaxArticleChars = 9000
-        NewsApiPageSize = 35
-        AnalysisTopItems = 12
-        ReportArticleExcerptChars = 400
-        MaxAppendixRecords = 20
-        LocalAiMaxInputChars = 18000
-        LocalAiMaxPreparedChars = 18000
-        LocalAiMaxChunks = 1
-        LocalAiMaxOutputTokens = 2600
-        LocalAiFinalOutputTokens = 6500
-        LocalAiMaxFieldChars = 1300
-        OllamaTimeoutSec = 1200
-      }
-    }
+  if ([string]::IsNullOrWhiteSpace($Profile)) { return [ordered]@{} }
+
+  $resolvedProfilesPath = Resolve-ReportProfilesPath -Path $ProfilesPath
+  if (-not (Test-Path -LiteralPath $resolvedProfilesPath -PathType Leaf)) {
+    throw "Report profile config not found: $resolvedProfilesPath"
   }
+
+  try {
+    $profileConfig = Get-Content -LiteralPath $resolvedProfilesPath -Raw | ConvertFrom-Json
+  }
+  catch {
+    throw "Could not read report profile config '$resolvedProfilesPath': $($_.Exception.Message)"
+  }
+
+  $profileProperty = @($profileConfig.PSObject.Properties | Where-Object { $_.Name -ieq $Profile } | Select-Object -First 1)
+  if ($profileProperty.Count -eq 0) {
+    $availableProfiles = @($profileConfig.PSObject.Properties.Name | Sort-Object) -join ", "
+    throw "Unknown report profile '$Profile'. Available profiles in ${resolvedProfilesPath}: $availableProfiles"
+  }
+
+  $allowedKeys = @(Get-ReportProfileSettableKeys)
+  $defaults = [ordered]@{}
+  foreach ($property in @($profileProperty[0].Value.PSObject.Properties)) {
+    if ($allowedKeys -notcontains $property.Name) {
+      throw "Unsupported report profile key '$($property.Name)' in profile '$($profileProperty[0].Name)'. Fix $resolvedProfilesPath or add the key to Get-ReportProfileSettableKeys."
+    }
+    $defaults[$property.Name] = $property.Value
+  }
+
+  return $defaults
 }
 
 function Get-EffectiveReportProfile {
@@ -204,14 +210,15 @@ function Get-EffectiveReportProfile {
 function Apply-ReportProfileDefaults {
   param(
     [AllowNull()][string] $Profile,
-    [System.Collections.IDictionary] $BoundParameters
+    [System.Collections.IDictionary] $BoundParameters,
+    [string] $ProfilesPath = "config\report_profiles.json"
   )
 
   if ([string]::IsNullOrWhiteSpace($Profile)) {
     return
   }
 
-  $defaults = Get-ReportProfileDefaults -Profile $Profile
+  $defaults = Get-ReportProfileDefaults -Profile $Profile -ProfilesPath $ProfilesPath
   foreach ($key in $defaults.Keys) {
     if (-not $BoundParameters.ContainsKey([string]$key)) {
       Set-Variable -Name ([string]$key) -Value $defaults[$key] -Scope Script
@@ -11737,7 +11744,7 @@ function Add-CompactAppendix {
 }
 
 $effectiveProfile = Get-EffectiveReportProfile -FastMode ([bool]$Fast) -RequestedProfile $Profile
-Apply-ReportProfileDefaults -Profile $effectiveProfile -BoundParameters $PSBoundParameters
+Apply-ReportProfileDefaults -Profile $effectiveProfile -BoundParameters $PSBoundParameters -ProfilesPath $ReportProfilesPath
 if ($effectiveProfile) {
   Write-Host "Report profile: $effectiveProfile"
 }
@@ -11780,6 +11787,8 @@ $sourceHealthJsonPath = Join-Path -Path $ReportsDirectory -ChildPath "source_hea
 $sourceHealthHtmlPath = Join-Path -Path $ReportsDirectory -ChildPath "source_health_$dateStamp.html"
 $failureDoctorJsonPath = Join-Path -Path $ReportsDirectory -ChildPath "failure_doctor_$dateStamp.json"
 $failureDoctorTextPath = Join-Path -Path $ReportsDirectory -ChildPath "failure_doctor_$dateStamp.txt"
+$reportArchiveIndexJsonPath = Join-Path -Path $ReportsDirectory -ChildPath "report_archive_index.json"
+$reportArchiveIndexHtmlPath = Join-Path -Path $ReportsDirectory -ChildPath "index.html"
 $aiBodyPath = "daily_news_ai_body_$dateStamp.md"
 $aiPromptDebugPath = "ai_prompt_final_$dateStamp.txt"
 $aiInputDebugPath = "ai_input_final_$dateStamp.json"
@@ -12828,6 +12837,27 @@ if (-not $NoFailureDoctor) {
   }
 }
 
+if (-not $NoReportArchiveIndex) {
+  $archiveIndexScript = Join-Path -Path $scriptRoot -ChildPath "report_archive_index.ps1"
+  if (Test-Path -LiteralPath $archiveIndexScript -PathType Leaf) {
+    try {
+      & $archiveIndexScript `
+        -ReportsDirectory $ReportsDirectory `
+        -NewsArchiveDirectory $NewsArchiveDirectory `
+        -OutputJson $reportArchiveIndexJsonPath `
+        -OutputHtml $reportArchiveIndexHtmlPath `
+        -Quiet
+      Write-Host "Report archive index: $reportArchiveIndexHtmlPath"
+    }
+    catch {
+      Write-Warning "Could not refresh report archive index: $($_.Exception.Message)"
+    }
+  }
+  else {
+    Write-Warning "Report archive index script not found: $archiveIndexScript"
+  }
+}
+
 # Cleanup removes transient root-level artifacts by default while preserving final reports and selected debug/archive outputs.
 if (-not $KeepIntermediate) {
   foreach ($path in @($generatedFiles.ToArray())) {
@@ -12867,4 +12897,7 @@ if (-not $NoQualityTrends -and (Test-Path -LiteralPath $runQualityTrendsHtmlPath
 }
 if (-not $NoFailureDoctor -and (Test-Path -LiteralPath $failureDoctorTextPath -PathType Leaf)) {
   Write-Host "Failure Doctor: $failureDoctorTextPath"
+}
+if (-not $NoReportArchiveIndex -and (Test-Path -LiteralPath $reportArchiveIndexHtmlPath -PathType Leaf)) {
+  Write-Host "Report archive index: $reportArchiveIndexHtmlPath"
 }
