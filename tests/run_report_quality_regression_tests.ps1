@@ -90,6 +90,19 @@ $summarizerFunctionText = ($summarizerAst.FindAll({ param($node) $node -is [Syst
 . ([scriptblock]::Create($summarizerFunctionText))
 # Load the extracted workflow engines after summarizer helpers so tests mirror production behavior.
 $extractedEngineScripts = @(
+  "ProfileEngine.ps1",
+  "UtilityEngine.ps1",
+  "LocalAiEngine.ps1",
+  "SourceRegistryEngine.ps1",
+  "PreAiRecordQualityEngine.ps1",
+  "ClassificationEngine.ps1",
+  "NarrativeIdentityEngine.ps1",
+  "HistoricalBehaviorEngine.ps1",
+  "EvidenceTraceEngine.ps1",
+  "DebugOutputEngine.ps1",
+  "OllamaInputEngine.ps1",
+  "EvidenceRoutingEngine.ps1",
+  "FinalStateEngine.ps1",
   "ArchiveEngine.ps1",
   "ReportAssemblyEngine.ps1",
   "AppendixEngine.ps1",
