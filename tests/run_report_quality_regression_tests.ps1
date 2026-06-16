@@ -70,6 +70,16 @@ $summarizerFunctionText = ($summarizerAst.FindAll({ param($node) $node -is [Syst
   }) -join "`n`n"
 . ([scriptblock]::Create($summarizerFunctionText))
 
+$authorityScript = Join-Path -Path $projectRoot -ChildPath "NarrativeAuthorityEngine.ps1"
+$authorityParseErrors = $null
+$authorityTokens = $null
+$authorityAst = [System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path $authorityScript).Path, [ref]$authorityTokens, [ref]$authorityParseErrors)
+Assert-True -Condition ($authorityParseErrors.Count -eq 0) -Message "NarrativeAuthorityEngine.ps1 failed to parse."
+$authorityFunctionText = ($authorityAst.FindAll({ param($node) $node -is [System.Management.Automation.Language.FunctionDefinitionAst] }, $true) | ForEach-Object {
+    $_.Extent.Text
+  }) -join "`n`n"
+. ([scriptblock]::Create($authorityFunctionText))
+
 # Profile tests verify the public Fast/Medium/Long commands keep expected defaults.
 $fastProfile = Get-ReportProfileDefaults -Profile Fast
 Assert-True -Condition ($fastProfile["OllamaModel"] -eq "phi3") -Message "Fast profile should default to phi3."
@@ -1108,4 +1118,106 @@ $duplicateAuthorityRows = @($classificationAuthorityRows + [pscustomobject][orde
 $duplicateConsistencyCheck = New-ClassificationConsistencyCheck -FinalArticleClassificationRows $duplicateAuthorityRows -ConsistencyRows $classificationConsistencyRows
 Assert-True -Condition ([int](Get-ObjectValue -Object $duplicateConsistencyCheck -Name "contradictions") -gt 0) -Message "Duplicate final categories for the same article should still fail classification consistency."
 
+# Narrative Authority Engine regressions ensure final report/dashboard/trace decisions share one court-of-record.
+$authorityStory = [pscustomobject][ordered]@{
+  canonical_story_name = "Iran Diplomacy and Gulf Energy Risk"
+  display_title = "Iranian Missile and Drone Attacks Expand Gulf Security Risk"
+  narrative = "Iranian Missile and Drone Attacks Expand Gulf Security Risk"
+  dominant_frames = @("Diplomatic", "Market")
+  shared_entities = @("Iran", "United States")
+  shared_countries = @("Iran", "United States")
+  article_count = 2
+  validated_records_count = 2
+  source_count = 2
+  source_group_count = 2
+  narrative_strength_score = 82
+  evidence_strength = "Strong"
+  contamination_rate = 0
+  confidence = "High"
+  promotion_reason = "Two primary sources support the diplomacy/energy narrative."
+}
+$coreAuthorityArticleId = Get-ArticleAuthorityId -Title "Iran and U.S. negotiators resume talks" -Source "Reuters"
+$falseRescueArticleId = Get-ArticleAuthorityId -Title "Trump comments on gas prices in campaign stop" -Source "CNBC"
+$authorityEvidenceRows = @(
+  [pscustomobject][ordered]@{
+    article_id = $coreAuthorityArticleId
+    article_title = "Iran and U.S. negotiators resume talks"
+    source = "Reuters"
+    source_group = "wire_institutional"
+    source_role = "primary_grounding"
+    access_status = "full_text"
+    candidate_narrative = "Iran Diplomacy and Gulf Energy Risk"
+    attached_to_narrative = "Iran Diplomacy and Gulf Energy Risk"
+    final_lane = "Top Story"
+    narrative_lane = "Top Story"
+    article_lane = "Core Evidence"
+    used_in_report = $true
+    category = "Diplomatic negotiation"
+    category_confidence = 91
+    relevance_score = 45
+    shared_entities = "Iran; United States"
+    shared_countries = "Iran; United States"
+    frames = "Diplomatic; Market"
+    evidence_lane_reason = "Matched entities, countries, frames, and event type."
+  },
+  [pscustomobject][ordered]@{
+    article_id = $falseRescueArticleId
+    article_title = "Trump comments on gas prices in campaign stop"
+    source = "CNBC"
+    source_group = "financial_market"
+    source_role = "supporting_source"
+    access_status = "full_text"
+    candidate_narrative = "Iran Diplomacy and Gulf Energy Risk"
+    attached_to_narrative = "Iran Diplomacy and Gulf Energy Risk"
+    final_lane = "Supporting Evidence"
+    narrative_lane = "Top Story"
+    article_lane = "Supporting Evidence"
+    used_in_report = $true
+    category = "Consumer Economy / Monetary Policy"
+    category_confidence = 86
+    relevance_score = 33
+    shared_entities = "Trump"
+    shared_countries = "United States"
+    frames = "Economic"
+    evidence_lane_reason = "Loose entity overlap only."
+    promotion_result = "rescued"
+  }
+)
+$authorityClassificationRows = @(
+  [pscustomobject][ordered]@{ article_id = $coreAuthorityArticleId; title = "Iran and U.S. negotiators resume talks"; source = "Reuters"; final_category = "Diplomatic negotiation"; classification_confidence = 91 },
+  [pscustomobject][ordered]@{ article_id = $falseRescueArticleId; title = "Trump comments on gas prices in campaign stop"; source = "CNBC"; final_category = "Consumer Economy / Monetary Policy"; classification_confidence = 86 }
+)
+$authorityState = New-NarrativeAuthorityState `
+  -ReportDate "2026-06-11" `
+  -AnalysisJson ([pscustomobject][ordered]@{}) `
+  -FinalNarrativeState ([pscustomobject][ordered]@{ top_story_narratives = @($authorityStory); supporting_narratives = @(); emerging_signals = @(); watchlist = @(); orphan_monitoring = @(); rejected = @() }) `
+  -EvidenceUtilizationRows @($authorityEvidenceRows) `
+  -FinalArticleClassificationRows @($authorityClassificationRows)
+$authorityCounts = Get-ObjectValue -Object $authorityState -Name "counts"
+Assert-True -Condition ([int](Get-ObjectNumber -Object $authorityCounts -Names @("top_story_count")) -eq 1) -Message "Narrative Authority Top Story count did not reflect the authoritative top story."
+$authorityNarrative = @((Get-ObjectValue -Object $authorityState -Name "narratives") | Select-Object -First 1)[0]
+Assert-Matches -Text ([string](Get-ObjectValue -Object $authorityNarrative -Name "final_title")) -Pattern "Iran Diplomacy" -Message "Canonical/display title conflict was not reconciled toward the dominant evidence frame."
+$falseRescueAuthorityArticle = @((Get-ObjectValue -Object $authorityState -Name "articles") | Where-Object { [string](Get-ObjectValue -Object $_ -Name "article_id") -eq $falseRescueArticleId } | Select-Object -First 1)[0]
+Assert-True -Condition ([string](Get-ObjectValue -Object $falseRescueAuthorityArticle -Name "article_role") -ne "Supporting Evidence") -Message "Loose Trump/Iran-style overlap was incorrectly rescued as supporting evidence."
+Assert-True -Condition (-not [bool](Get-ObjectValue -Object $falseRescueAuthorityArticle -Name "used_in_report")) -Message "Rejected rescue remained report-used."
+$authorityTraceRows = @(New-EvidenceTraceMapRows -AnalysisJson ([pscustomobject][ordered]@{ final_narrative_authority = $authorityState }))
+Assert-True -Condition ($authorityTraceRows.Count -eq 1) -Message "Authority trace map should include only core/supporting evidence rows."
+Assert-NotMatches -Text (($authorityTraceRows | ForEach-Object { [string](Get-ObjectValue -Object $_ -Name "evidence_article") }) -join "`n") -Pattern "gas prices" -Message "Authority trace map included a downgraded false rescue article."
+$authorityLaneCheck = New-LaneConsistencyCheck -AnalysisJson ([pscustomobject][ordered]@{ final_narrative_authority = $authorityState })
+Assert-True -Condition ([bool](Get-ObjectValue -Object $authorityLaneCheck -Name "counts_match")) -Message "Lane consistency check did not defer to Narrative Authority counts."
+
+$weakAuthorityState = New-NarrativeAuthorityState `
+  -ReportDate "2026-06-11" `
+  -AnalysisJson ([pscustomobject][ordered]@{}) `
+  -FinalNarrativeState ([pscustomobject][ordered]@{ top_story_narratives = @([pscustomobject][ordered]@{ canonical_story_name = "Single-source weak signal"; display_title = "Single-source weak signal"; narrative = "Single-source weak signal"; article_count = 1; validated_records_count = 1; source_count = 1; source_group_count = 1; narrative_strength_score = 52; evidence_strength = "Weak"; contamination_rate = 0 }); supporting_narratives = @(); emerging_signals = @(); watchlist = @(); orphan_monitoring = @(); rejected = @() }) `
+  -EvidenceUtilizationRows @() `
+  -FinalArticleClassificationRows @()
+Assert-True -Condition (-not [bool](Get-ObjectValue -Object (Get-ObjectValue -Object $weakAuthorityState -Name "validation") -Name "passed")) -Message "A 1 article / 1 source / weak-evidence narrative was allowed as Top Story."
+
+$coreParentValidation = Validate-NarrativeAuthorityState -State ([pscustomobject][ordered]@{
+    narratives = @([pscustomobject][ordered]@{ narrative_id = "watch"; final_title = "Watchlist narrative"; status = "Watchlist"; lane = "Watchlist"; article_count = 2; source_count = 2; evidence_strength = "Moderate" })
+    articles = @([pscustomobject][ordered]@{ article_id = "a1"; title = "Core evidence with watchlist parent"; article_role = "Core Evidence"; used_in_report = $true; final_narrative_id = "watch" })
+    counts = [pscustomobject][ordered]@{ top_story_count = 0 }
+  })
+Assert-True -Condition (-not [bool](Get-ObjectValue -Object $coreParentValidation -Name "passed")) -Message "Core Evidence was allowed under a non-report narrative parent."
 Write-Host "PowerShell report quality regressions passed."
