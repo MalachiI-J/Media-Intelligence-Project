@@ -1205,6 +1205,22 @@ Assert-Matches -Text ([string](Get-ObjectValue -Object $classificationConsistenc
 $classificationConsistencyCheck = New-ClassificationConsistencyCheck -FinalArticleClassificationRows $classificationAuthorityRows -ConsistencyRows $classificationConsistencyRows
 Assert-True -Condition ([int](Get-ObjectValue -Object $classificationConsistencyCheck -Name "contradictions") -eq 0) -Message "Corrected downstream category drift should not count as an active contradiction."
 
+$classificationGateReviewRows = @(
+  [pscustomobject][ordered]@{
+    article_id = "gate-review-article"
+    title = "Valid category needs confidence review"
+    source = "Reuters"
+    final_category = "Institutional Governance"
+    category_gate_passed = $false
+    category_leakage_fixed = $false
+  }
+)
+$classificationGateReviewAudit = @(New-ClassificationConsistencyRows -FinalArticleClassificationRows $classificationGateReviewRows -ArticleDispositionRows @())
+Assert-Matches -Text ([string](Get-ObjectValue -Object $classificationGateReviewAudit[0] -Name "Category Gate")) -Pattern "Review" -Message "Category gate review status was not exposed in the classification audit."
+Assert-True -Condition ([bool](Get-ObjectValue -Object $classificationGateReviewAudit[0] -Name "Match")) -Message "Category gate review was incorrectly treated as output category inconsistency."
+$classificationGateReviewCheck = New-ClassificationConsistencyCheck -FinalArticleClassificationRows $classificationGateReviewRows -ConsistencyRows $classificationGateReviewAudit
+Assert-True -Condition ([int](Get-ObjectValue -Object $classificationGateReviewCheck -Name "contradictions") -eq 0) -Message "Category gate review should not count as a cross-output classification contradiction."
+
 $duplicateAuthorityRows = @($classificationAuthorityRows + [pscustomobject][ordered]@{
     article_id = $classificationAuthorityId
     title = $classificationAuthorityTitle
@@ -1244,8 +1260,8 @@ $authorityEvidenceRows = @(
     source_group = "wire_institutional"
     source_role = "primary_grounding"
     access_status = "full_text"
-    candidate_narrative = "Iran Diplomacy and Gulf Energy Risk"
-    attached_to_narrative = "Iran Diplomacy and Gulf Energy Risk"
+    candidate_narrative = "Iranian Missile and Drone Attacks Expand Gulf Security Risk"
+    attached_to_narrative = "Iranian Missile and Drone Attacks Expand Gulf Security Risk"
     final_lane = "Top Story"
     narrative_lane = "Top Story"
     article_lane = "Core Evidence"
@@ -1295,6 +1311,8 @@ $authorityCounts = Get-ObjectValue -Object $authorityState -Name "counts"
 Assert-True -Condition ([int](Get-ObjectNumber -Object $authorityCounts -Names @("top_story_count")) -eq 1) -Message "Narrative Authority Top Story count did not reflect the authoritative top story."
 $authorityNarrative = @((Get-ObjectValue -Object $authorityState -Name "narratives") | Select-Object -First 1)[0]
 Assert-Matches -Text ([string](Get-ObjectValue -Object $authorityNarrative -Name "final_title")) -Pattern "Iran Diplomacy" -Message "Canonical/display title conflict was not reconciled toward the dominant evidence frame."
+$coreAuthorityArticle = @((Get-ObjectValue -Object $authorityState -Name "articles") | Where-Object { [string](Get-ObjectValue -Object $_ -Name "article_id") -eq $coreAuthorityArticleId } | Select-Object -First 1)[0]
+Assert-Matches -Text ([string](Get-ObjectValue -Object $coreAuthorityArticle -Name "final_narrative_id")) -Pattern "iran diplomacy and gulf energy risk" -Message "Display-title evidence alias was not attached to the canonical narrative authority parent."
 $falseRescueAuthorityArticle = @((Get-ObjectValue -Object $authorityState -Name "articles") | Where-Object { [string](Get-ObjectValue -Object $_ -Name "article_id") -eq $falseRescueArticleId } | Select-Object -First 1)[0]
 Assert-True -Condition ([string](Get-ObjectValue -Object $falseRescueAuthorityArticle -Name "article_role") -ne "Supporting Evidence") -Message "Loose Trump/Iran-style overlap was incorrectly rescued as supporting evidence."
 Assert-True -Condition (-not [bool](Get-ObjectValue -Object $falseRescueAuthorityArticle -Name "used_in_report")) -Message "Rejected rescue remained report-used."

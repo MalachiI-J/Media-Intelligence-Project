@@ -936,7 +936,7 @@ function New-QualityDashboardHtml {
       <h2>Classification Confidence</h2>
       $(New-DashboardTable -Headers @("Article", "Assigned Category", "Confidence", "Alternate Category", "Alternate Confidence", "Final Decision") -Rows $classificationRows)
       <h2>Classification Consistency Audit</h2>
-      $(New-DashboardTable -Headers @("Article", "Final Category", "Downstream Category", "Report Category", "Dashboard Category", "Authority Applied", "Match") -Rows $classificationConsistencyDashboardRows)
+      $(New-DashboardTable -Headers @("Article", "Final Category", "Downstream Category", "Report Category", "Dashboard Category", "Utilization Category", "Category Gate", "Authority Applied", "Match") -Rows $classificationConsistencyDashboardRows)
       <h2>Classification Corrections</h2>
       $(New-DashboardTable -Headers @("Article", "Original Category", "Original Confidence", "Final Category", "Final Confidence", "Reason") -Rows $classificationCorrectionDashboardRows)
       <h2>Classification Leakage Audit</h2>

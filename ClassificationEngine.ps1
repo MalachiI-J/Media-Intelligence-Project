@@ -431,13 +431,16 @@ function New-ClassificationConsistencyRows {
     }
     $gatePassed = [bool](Get-ObjectValue -Object $item -Name "category_gate_passed")
     $isLowConfidenceMisc = ($finalCategory -match "(?i)low-confidence|miscellaneous")
-    $match = (-not [string]::IsNullOrWhiteSpace($finalNormalized) -and ($gatePassed -or $isLowConfidenceMisc))
+    $gateStatus = if ($gatePassed -or $isLowConfidenceMisc) { "Passed" } else { "Review" }
+    $match = (-not [string]::IsNullOrWhiteSpace($finalNormalized))
     $rows.Add([pscustomobject][ordered]@{
         Article = Get-ObjectValue -Object $item -Name "title"
         "Final Category" = $finalCategory
         "Downstream Category" = $downstreamCategory
         "Report Category" = $finalCategory
         "Dashboard Category" = $finalCategory
+        "Utilization Category" = $finalCategory
+        "Category Gate" = $gateStatus
         "Authority Applied" = [bool]$authorityApplied
         "Mismatch Type" = $mismatchType
         Match = [bool]$match
