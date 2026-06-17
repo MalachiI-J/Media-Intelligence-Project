@@ -184,6 +184,7 @@ $reportPdf = Join-Path -Path $ReportsDirectory -ChildPath "$reportOutputName.pdf
 $reportHtml = Join-Path -Path $ReportsDirectory -ChildPath "$reportOutputName.html"
 $qualityDashboardPath = Join-Path -Path $ReportsDirectory -ChildPath "quality_dashboard_$dateStamp.html"
 $reportQualityScorePath = Join-Path -Path $ReportsDirectory -ChildPath "report_quality_score_$dateStamp.json"
+$qualityImprovementPlanPath = Join-Path -Path $ReportsDirectory -ChildPath "quality_improvement_plan_$dateStamp.md"
 $runHealthSummaryJsonPath = Join-Path -Path $ReportsDirectory -ChildPath "run_health_summary_$dateStamp.json"
 $runHealthSummaryTextPath = Join-Path -Path $ReportsDirectory -ChildPath "run_health_summary_$dateStamp.txt"
 $runQualityTrendsJsonPath = Join-Path -Path $ReportsDirectory -ChildPath "run_quality_trends.json"
@@ -967,6 +968,10 @@ $finalReportStats | Add-Member -NotePropertyName "narrative_integrity_failures" 
 $finalReportStats | Add-Member -NotePropertyName "pipeline_counts_match" -NotePropertyValue ([bool](Get-ObjectValue -Object $pipelineConsistencyCheck -Name "counts_match")) -Force
 $finalReportStats | Add-Member -NotePropertyName "narrative_authority_passed" -NotePropertyValue ([bool](Get-ObjectValue -Object (Get-ObjectValue -Object $finalNarrativeAuthority -Name "validation") -Name "passed")) -Force
 $finalReportStats | Add-Member -NotePropertyName "narrative_authority_failures" -NotePropertyValue @((Get-ObjectValue -Object (Get-ObjectValue -Object $finalNarrativeAuthority -Name "validation") -Name "failures")) -Force
+$finalReportStats | Add-Member -NotePropertyName "final_key_development_count" -NotePropertyValue ([int](Get-ObjectNumber -Object $integrityValidation -Names @("final_key_development_count"))) -Force
+$finalReportStats | Add-Member -NotePropertyName "final_invalid_key_development_count" -NotePropertyValue ([int](Get-ObjectNumber -Object $integrityValidation -Names @("final_invalid_key_development_count"))) -Force
+$finalReportStats | Add-Member -NotePropertyName "final_key_development_validation_rate" -NotePropertyValue ([double](Get-ObjectNumber -Object $integrityValidation -Names @("final_key_development_validation_rate") -Default 100)) -Force
+$finalReportStats | Add-Member -NotePropertyName "debug_invalid_key_development_candidate_count" -NotePropertyValue ([int](Get-ObjectNumber -Object $integrityValidation -Names @("debug_invalid_key_development_candidate_count"))) -Force
 if (-not [bool]$integrityValidation.passed) {
   $finalReportStats.possible_truncation = $true
 }
@@ -1002,7 +1007,13 @@ $finalLaneAssignmentRows | ConvertTo-Json -Depth 12 | Set-Content -LiteralPath $
 $finalNarrativeAuthority | ConvertTo-Json -Depth 18 | Set-Content -LiteralPath $finalNarrativeAuthorityPath -Encoding UTF8
 $analysisJsonForReport | ConvertTo-Json -Depth 22 | Set-Content -LiteralPath $jsonPath -Encoding UTF8
 $reportQualityScore | ConvertTo-Json -Depth 10 | Set-Content -LiteralPath $reportQualityScorePath -Encoding UTF8
+$qualityImprovementPlanMarkdown = New-QualityImprovementPlanMarkdown `
+  -ReportQualityScore $reportQualityScore `
+  -AnalysisJson $analysisJsonForReport `
+  -DateStamp $dateStamp
+Set-Content -LiteralPath $qualityImprovementPlanPath -Value $qualityImprovementPlanMarkdown -Encoding UTF8
 Write-Host "Report quality score: $($reportQualityScore.overall_score)/100 ($($reportQualityScore.label))"
+Write-Host "Quality improvement plan: $qualityImprovementPlanPath"
 
 # The dashboard is written after final validation inputs exist, so it reflects the same state as the report.
 if (-not $NoQualityDashboard) {

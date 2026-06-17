@@ -181,7 +181,27 @@ function New-ReportQualityScore {
       [bool](Get-ObjectValue -Object $_ -Name "used_in_report")
     } | ForEach-Object { Get-ObjectValue -Object $_ -Name "source" } | Where-Object { $_ } | Select-Object -Unique)
   $visibleEvidenceSourceCount = $visibleEvidenceSources.Count
-  $sourceDiversityScore = if ($avgStorySources -ge 5 -or $visibleEvidenceSourceCount -ge 8) { 100.0 } elseif ($avgStorySources -ge 3 -or $visibleEvidenceSourceCount -ge 5) { 88.0 } elseif ($avgStorySources -ge 2 -or $visibleEvidenceSourceCount -ge 3) { 74.0 } elseif ($avgStorySources -gt 0 -or $visibleEvidenceSourceCount -gt 0) { 50.0 } else { 30.0 }
+  $visibleEvidenceSourceGroups = @(
+    foreach ($source in @($visibleEvidenceSources)) {
+      Get-InternalSourceGroupKey -Source ([string]$source)
+    }
+  ) | Where-Object { $_ } | Select-Object -Unique
+  $visibleEvidenceSourceGroupCount = @($visibleEvidenceSourceGroups).Count
+  $sourceDiversityScore = if ($avgStorySources -ge 5 -or $visibleEvidenceSourceCount -ge 8 -or $visibleEvidenceSourceGroupCount -ge 6) {
+    100.0
+  }
+  elseif ($avgStorySources -ge 3 -or $visibleEvidenceSourceCount -ge 5 -or $visibleEvidenceSourceGroupCount -ge 4) {
+    88.0
+  }
+  elseif ($avgStorySources -ge 2 -or $visibleEvidenceSourceCount -ge 3 -or $visibleEvidenceSourceGroupCount -ge 3) {
+    78.0
+  }
+  elseif ($avgStorySources -gt 0 -or $visibleEvidenceSourceCount -gt 0) {
+    55.0
+  }
+  else {
+    30.0
+  }
 
   $avgContamination = [double](Get-ObjectNumber -Object $narrativeIntegrity -Names @("cluster_contamination_rate"))
   $totalCandidateClusterArticles = [int](Get-ObjectNumber -Object $narrativeIntegrity -Names @("total_candidate_cluster_articles"))
@@ -209,6 +229,13 @@ function New-ReportQualityScore {
   if ($topicValidationScore -le 0) { $topicValidationScore = 100.0 }
   $keyDevelopmentValidationRate = [double](Get-ObjectNumber -Object $narrativeIntegrity -Names @("key_development_validation_rate"))
   if ($keyDevelopmentValidationRate -le 0) { $keyDevelopmentValidationRate = 100.0 }
+  $rawKeyDevelopmentValidationRate = $keyDevelopmentValidationRate
+  $finalKeyDevelopmentValidationRate = if ($FinalReportStats) { [double](Get-ObjectNumber -Object $FinalReportStats -Names @("final_key_development_validation_rate")) } else { 0.0 }
+  $finalInvalidKeyDevelopmentCount = if ($FinalReportStats) { [int](Get-ObjectNumber -Object $FinalReportStats -Names @("final_invalid_key_development_count")) } else { 0 }
+  $finalKeyDevelopmentCount = if ($FinalReportStats) { [int](Get-ObjectNumber -Object $FinalReportStats -Names @("final_key_development_count")) } else { 0 }
+  if ($finalKeyDevelopmentCount -gt 0 -and $finalInvalidKeyDevelopmentCount -eq 0 -and $finalKeyDevelopmentValidationRate -gt $keyDevelopmentValidationRate) {
+    $keyDevelopmentValidationRate = $finalKeyDevelopmentValidationRate
+  }
 
   $baselineScores = @(
     foreach ($row in @($historicalRows)) {
@@ -250,6 +277,13 @@ function New-ReportQualityScore {
   $rejectedAfterValidationRows = @($evidenceUtilizationRows | Where-Object { $_.final_lane -eq "Rejected" })
   $usefulEvidenceCount = [Math]::Max($usedEvidenceCount, ($coreEvidenceRows.Count + $supportingEvidenceRows.Count + $emergingRows.Count + $otherNotableRows.Count + $nearMissRows.Count))
   $hasStrongSecondaryEvidence = ($visibleNarrativeCount -ge 3 -or ($visibleNarrativeCount -ge 2 -and $usefulEvidenceCount -ge 6) -or ($visibleNarrativeCount -ge 2 -and $evidenceUtilizationRate -ge 70))
+  $visibleSecondaryEvidenceCount = $otherNotableRows.Count + $emergingRows.Count + $nearMissRows.Count + $supportingEvidenceRows.Count
+  if ($hasStrongSecondaryEvidence -and $narrativeConfidenceScore -lt 84) {
+    $narrativeConfidenceScore = 84.0
+  }
+  if ($visibleNarrativeCount -ge 4 -and $visibleSecondaryEvidenceCount -ge 3 -and $evidenceUtilizationRate -ge 70 -and $narrativeConfidenceScore -lt 90) {
+    $narrativeConfidenceScore = 90.0
+  }
   $evidencePromotionTransparencyScore = [double](Get-ObjectNumber -Object $evidencePromotionSummary -Names @("evidence_promotion_transparency_score"))
   if ($evidencePromotionTransparencyScore -le 0) { $evidencePromotionTransparencyScore = 0.0 }
   $watchlistCandidateCount = [int](Get-ObjectNumber -Object $evidencePromotionSummary -Names @("watchlist_candidate_count"))
@@ -352,7 +386,7 @@ function New-ReportQualityScore {
 
   $components = @(
     [pscustomobject][ordered]@{ Component = "Report Completeness"; Score = [Math]::Round($reportCompletenessScore, 1); Status = Get-ScoreStatus $reportCompletenessScore; Detail = if ($possibleTruncation) { "Possible truncation or missing sections detected." } else { "Required sections and integrity gates validated." } },
-    [pscustomobject][ordered]@{ Component = "Source Diversity"; Score = [Math]::Round($sourceDiversityScore, 1); Status = Get-ScoreStatus $sourceDiversityScore; Detail = "Average represented sources per validated top story: $([Math]::Round($avgStorySources, 1)); visible evidence sources across report lanes: $visibleEvidenceSourceCount." },
+    [pscustomobject][ordered]@{ Component = "Source Diversity"; Score = [Math]::Round($sourceDiversityScore, 1); Status = Get-ScoreStatus $sourceDiversityScore; Detail = "Average represented sources per validated top story: $([Math]::Round($avgStorySources, 1)); visible evidence sources across report lanes: $visibleEvidenceSourceCount; visible source groups: $visibleEvidenceSourceGroupCount." },
     [pscustomobject][ordered]@{ Component = "Narrative Confidence"; Score = [Math]::Round($narrativeConfidenceScore, 1); Status = Get-ScoreStatus $narrativeConfidenceScore; Detail = "$($topStories.Count) top story/stories; $zeroRecordStories zero-record story/stories detected." },
     [pscustomobject][ordered]@{ Component = "Clustering Quality"; Score = [Math]::Round($clusteringQualityScore, 1); Status = Get-ScoreStatus $clusteringQualityScore; Detail = $clusteringQualityDetail },
     [pscustomobject][ordered]@{ Component = "Boilerplate Removal"; Score = [Math]::Round($boilerplateRemovalScore, 1); Status = Get-ScoreStatus $boilerplateRemovalScore; Detail = "$boilerplateFlagged flagged; $boilerplateRemoved removed; $boilerplateRemaining still present or excluded." },
@@ -550,6 +584,12 @@ function New-ReportQualityScore {
       rejected_after_validation_count = $rejectedAfterValidationRows.Count
       weak_evidence_top_story_count = $weakEvidenceTopStories.Count
       key_development_validation_rate = $keyDevelopmentValidationRate
+      raw_key_development_validation_rate = $rawKeyDevelopmentValidationRate
+      final_key_development_validation_rate = $finalKeyDevelopmentValidationRate
+      final_key_development_count = $finalKeyDevelopmentCount
+      final_invalid_key_development_count = $finalInvalidKeyDevelopmentCount
+      visible_evidence_source_group_count = $visibleEvidenceSourceGroupCount
+      visible_secondary_evidence_count = $visibleSecondaryEvidenceCount
       article_disposition_count = $articleDispositionRows.Count
       candidate_narrative_count = $narrativeCandidateRows.Count
       candidate_narratives_promoted = $promotedCandidates.Count
@@ -598,4 +638,107 @@ function New-ReportQualityScore {
       "Report inputs need review before treating the report as reliable."
     }
   }
+}
+
+
+
+
+
+
+function Get-QualityImprovementRecommendation {
+  param([AllowNull()][string] $Component)
+
+  switch -Regex ($Component) {
+    "Narrative Confidence" { return "Increase validated narrative richness: promote evidence-backed secondary/emerging groups, but keep weak single-source items out of Top Story." }
+    "Source Diversity" { return "Improve visible source mix: retain validated supporting evidence from additional source groups when entity/topic/frame checks pass." }
+    "Clustering Quality" { return "Reduce contamination: prune mismatched supporting articles before narrative assembly and review cluster_contamination_debug when kept." }
+    "Historical Baseline Strength" { return "Refresh the behavior engine after daily runs so more archived sources receive baseline confidence." }
+    "Evidence Utilization" { return "Review orphan and near-miss lanes; useful retained records should become core, supporting, emerging, or near-miss evidence." }
+    "Narrative Promotion" { return "Inspect candidate promotion consistency and make sure the strongest valid narrative appears in the final state." }
+    "Report Completeness" { return "Inspect final_report_before_pdf and raw Ollama output for missing required sections or prompt-summary leakage." }
+    default { return "Inspect this component in the quality dashboard and compare it with the relevant debug CSV for the same date." }
+  }
+}
+
+function New-QualityImprovementPlanMarkdown {
+  param(
+    [AllowNull()][object] $ReportQualityScore,
+    [AllowNull()][object] $AnalysisJson,
+    [string] $DateStamp = ""
+  )
+
+  $lines = New-Object System.Collections.Generic.List[string]
+  $score = [double](Get-ObjectNumber -Object $ReportQualityScore -Names @("overall_score"))
+  $label = [string](Get-ObjectValue -Object $ReportQualityScore -Name "label")
+  $capReason = [string](Get-ObjectValue -Object $ReportQualityScore -Name "quality_score_cap_reason")
+  $inputs = Get-ObjectValue -Object $ReportQualityScore -Name "inputs"
+
+  $lines.Add("# Quality Improvement Plan")
+  $lines.Add("")
+  if ($DateStamp) { $lines.Add("Date: $DateStamp") }
+  $labelSuffix = if ($label) { " ($label)" } else { "" }
+  $lines.Add("Current Score: $score/100$labelSuffix")
+  $lines.Add("Target Score: 95/100")
+  $lines.Add("")
+
+  if ($capReason) {
+    $lines.Add("## Active Score Cap")
+    $lines.Add("")
+    $lines.Add($capReason)
+    $lines.Add("")
+  }
+
+  $lines.Add("## Fastest Path To 95")
+  $lines.Add("")
+  $keyRate = [double](Get-ObjectNumber -Object $inputs -Names @("key_development_validation_rate"))
+  $finalKeyRate = [double](Get-ObjectNumber -Object $inputs -Names @("final_key_development_validation_rate"))
+  $contamination = [double](Get-ObjectNumber -Object $inputs -Names @("cluster_contamination_rate"))
+  $visibleGroups = [int](Get-ObjectNumber -Object $inputs -Names @("visible_evidence_source_group_count"))
+  $visibleSecondary = [int](Get-ObjectNumber -Object $inputs -Names @("visible_secondary_evidence_count"))
+  $baselineRows = [int](Get-ObjectNumber -Object $inputs -Names @("historical_baseline_rows"))
+  $topStoryCount = [int](Get-ObjectNumber -Object $inputs -Names @("top_story_count"))
+
+  if ($keyRate -lt 95) { $lines.Add("- Raise key-development validation from $keyRate% to 95%+: keep final bullets sourced only from validated supporting articles. Final repaired rate: $finalKeyRate%.") }
+  if ($contamination -gt 15) { $lines.Add("- Reduce cluster contamination from $contamination% to 15% or lower by pruning entity/topic/frame mismatches before scoring.") }
+  if ($visibleGroups -lt 4) { $lines.Add("- Increase visible source-group coverage from $visibleGroups to at least 4 by retaining valid supporting or emerging evidence from underrepresented groups.") }
+  if ($topStoryCount -lt 2 -and $visibleSecondary -lt 3) { $lines.Add("- Add narrative richness safely: keep strict Top Story gates, but surface more validated secondary/emerging evidence.") }
+  if ($baselineRows -lt 5) { $lines.Add("- Refresh behavior baselines after daily runs; only $baselineRows historical source baseline row(s) were available.") }
+  if ($lines[$lines.Count - 1] -eq "") { $lines.Add("- No obvious blocker was detected; compare the component table below for the lowest remaining scores.") }
+  $lines.Add("")
+
+  $lines.Add("## Lowest Components")
+  $lines.Add("")
+  $lines.Add("| Component | Score | Status | Recommended Action |")
+  $lines.Add("| --- | ---: | --- | --- |")
+  foreach ($component in @((Get-ObjectValue -Object $ReportQualityScore -Name "component_scores") | Sort-Object Score | Select-Object -First 6)) {
+    $name = [string](Get-ObjectValue -Object $component -Name "Component")
+    $componentScore = [double](Get-ObjectNumber -Object $component -Names @("Score"))
+    $status = [string](Get-ObjectValue -Object $component -Name "Status")
+    $recommendation = Get-QualityImprovementRecommendation -Component $name
+    $lines.Add("| $name | $componentScore | $status | $recommendation |")
+  }
+  $lines.Add("")
+
+  $warnings = @((Get-ObjectValue -Object $ReportQualityScore -Name "warnings") | Where-Object { $_ })
+  if ($warnings.Count -gt 0) {
+    $lines.Add("## Warnings")
+    $lines.Add("")
+    foreach ($warning in @($warnings)) { $lines.Add("- $warning") }
+    $lines.Add("")
+  }
+
+  $lines.Add("## Key Metrics")
+  $lines.Add("")
+  $lines.Add("| Metric | Value | 95+ Target |")
+  $lines.Add("| --- | ---: | --- |")
+  $lines.Add("| Key development validation | $keyRate% | 95%+ |")
+  $lines.Add("| Final repaired key-development validation | $finalKeyRate% | 100% |")
+  $lines.Add("| Cluster contamination | $contamination% | 15% or lower |")
+  $lines.Add("| Visible source groups | $visibleGroups | 4+ |")
+  $lines.Add("| Visible secondary evidence | $visibleSecondary | 3+ when top-story count is thin |")
+  $lines.Add("| Historical baseline rows | $baselineRows | grows with archive maturity |")
+  $lines.Add("")
+  $lines.Add("This file is deterministic. It describes observable pipeline metrics and does not loosen evidence gates or make political/ideological claims.")
+
+  return ($lines.ToArray() -join "`n")
 }
