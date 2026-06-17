@@ -153,6 +153,15 @@ To skip automatic trend refresh during a daily run:
 .\daily_free_news.ps1 -Profile Medium -UseNewsApi -UseLocalAi -NoQualityTrends
 ```
 
+## Quality Improvement Plan
+
+Every daily run writes a deterministic 95+ score action plan beside the dashboard:
+
+```text
+NewsReports\quality_improvement_plan_YYYY-MM-DD.md
+```
+
+Open this when the dashboard score is below your target. It lists the active score cap, the lowest scoring components, and the fastest concrete fixes, such as key-development validation, cluster contamination, source-group diversity, visible secondary evidence, or historical baseline maturity. It does not loosen evidence gates; it explains what the pipeline must improve to earn a higher score.
 
 ## Source Health Monitor
 

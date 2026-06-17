@@ -714,6 +714,14 @@ function Test-FinalNarrativeIntegrity {
     }
   }
 
+  $topStoriesMarkdownForValidation = if (-not [string]::IsNullOrWhiteSpace($FinalMarkdown)) { Get-MarkdownNumberedSectionBody -Markdown $FinalMarkdown -SectionNumber "2" } else { "" }
+  $finalKeyDevelopmentBulletCount = 0
+  foreach ($blockMatch in @([regex]::Matches($topStoriesMarkdownForValidation, "(?is)Key Developments:\s*(.*?)(?:\r?\n\s*Why It Matters:|\z)"))) {
+    $finalKeyDevelopmentBulletCount += @([regex]::Matches($blockMatch.Groups[1].Value, "(?im)^\s*-\s+\S")).Count
+  }
+  $debugInvalidKeyDevelopmentCandidateCount = 0
+  $finalInvalidKeyDevelopmentCount = 0
+
   if (-not [string]::IsNullOrWhiteSpace($FinalMarkdown) -and (Test-EvidenceBoilerplateText -Text $FinalMarkdown)) {
     $failures.Add("author-bio or publisher boilerplate still appears in final markdown")
   }
@@ -741,9 +749,26 @@ function Test-FinalNarrativeIntegrity {
   if (-not [string]::IsNullOrWhiteSpace($KeyDevelopmentDebugPath) -and (Test-Path -LiteralPath $KeyDevelopmentDebugPath -PathType Leaf)) {
     try {
       $keyRows = @(Import-Csv -LiteralPath $KeyDevelopmentDebugPath)
-      $invalidKeyRows = @($keyRows | Where-Object { $_.validated_true_false -match "(?i)^(false|0|no)$" })
-      if ($invalidKeyRows.Count -gt 0) {
-        $failures.Add("$($invalidKeyRows.Count) key development(s) lack a validated source article")
+      # The debug CSV keeps rejected candidate bullets for auditability. Only fail
+      # when a rejected candidate still appears in the final Top Story Markdown.
+      $debugInvalidKeyDevelopmentCandidateCount = @($keyRows | Where-Object { $_.validated_true_false -match "(?i)^(false|0|no)$" }).Count
+      $invalidKeyRows = @($keyRows | Where-Object {
+          $_.validated_true_false -match "(?i)^(false|0|no)$" -and
+          (
+            [string]::IsNullOrWhiteSpace($topStoriesMarkdownForValidation) -or
+            (
+              -not [string]::IsNullOrWhiteSpace([string]$_.key_development) -and
+              $topStoriesMarkdownForValidation -match [regex]::Escape([string]$_.key_development)
+            ) -or
+            (
+              -not [string]::IsNullOrWhiteSpace([string]$_.source_article) -and
+              $topStoriesMarkdownForValidation -match [regex]::Escape([string]$_.source_article)
+            )
+          )
+        })
+      $finalInvalidKeyDevelopmentCount = $invalidKeyRows.Count
+      if ($finalInvalidKeyDevelopmentCount -gt 0) {
+        $failures.Add("$finalInvalidKeyDevelopmentCount key development(s) lack a validated source article")
       }
     }
     catch {}
@@ -808,9 +833,24 @@ function Test-FinalNarrativeIntegrity {
     $failures.Add("$boilerplateRemaining boilerplate item(s) remained or were excluded during cleanup")
   }
 
+  $finalValidKeyDevelopmentCount = [Math]::Max(0, $finalKeyDevelopmentBulletCount - $finalInvalidKeyDevelopmentCount)
+  $finalKeyDevelopmentValidationRate = if ($finalKeyDevelopmentBulletCount -gt 0) {
+    [Math]::Round(($finalValidKeyDevelopmentCount / [double]$finalKeyDevelopmentBulletCount) * 100, 1)
+  }
+  elseif ($finalInvalidKeyDevelopmentCount -eq 0) {
+    100.0
+  }
+  else {
+    0.0
+  }
+
   return [pscustomobject][ordered]@{
     passed = ($failures.Count -eq 0)
     failures = @($failures.ToArray())
+    final_key_development_count = $finalKeyDevelopmentBulletCount
+    final_invalid_key_development_count = $finalInvalidKeyDevelopmentCount
+    final_key_development_validation_rate = $finalKeyDevelopmentValidationRate
+    debug_invalid_key_development_candidate_count = $debugInvalidKeyDevelopmentCandidateCount
   }
 }
 
@@ -1143,25 +1183,7 @@ function New-FallbackTopStoriesMarkdown {
     if (-not $why) {
       $why = "This story anchors the report because it has the clearest evidence base in the current dataset. Its significance should be read through the validated source record rather than through unsupported extrapolation."
     }
-    $facts = @(
-      foreach ($fact in @(Get-ObjectValue -Object $story -Name "shared_facts")) {
-        if ($fact) { [string]$fact }
-      }
-    )
-    if ($facts.Count -eq 0) {
-      $facts = @(
-        foreach ($support in @(Get-ObjectValue -Object $story -Name "supporting_articles")) {
-          $headline = Get-ObjectValue -Object $support -Name "headline"
-          if ($headline) { [string]$headline }
-        }
-      )
-    }
-    $bulletLines = @(
-      foreach ($fact in @($facts | Select-Object -First 6)) {
-        "- $fact"
-      }
-    )
-    if ($bulletLines.Count -eq 0) { $bulletLines = @("- Validated source evidence was retained, but key-development text was limited.") }
+    $bulletLines = @(Get-ValidatedStoryBulletLines -Story $story -AnalysisJson $AnalysisJson)
 
     $blocks.Add(@(
         "## Story $index`: $title"
@@ -1191,23 +1213,42 @@ function New-FallbackTopStoriesMarkdown {
 }
 
 function Get-ValidatedStoryBulletLines {
-  param([AllowNull()][object] $Story)
+  param(
+    [AllowNull()][object] $Story,
+    [AllowNull()][object] $AnalysisJson = $null
+  )
 
-  $facts = @(
-    foreach ($fact in @(Get-ObjectValue -Object $Story -Name "shared_facts")) {
-      if ($fact) { [string]$fact }
+  # Key developments are a reader-facing claim list. Build them from validated
+  # supporting articles when structured analysis is available; fall back to
+  # shared facts only in tiny unit-test fixtures that do not include AI-ready rows.
+  $aiReadyRecords = @(
+    if ($AnalysisJson) {
+      Get-ObjectValue -Object $AnalysisJson -Name "ai_ready_records"
     }
   )
-  if ($facts.Count -eq 0) {
-    $facts = @(
-      foreach ($support in @(Get-ObjectValue -Object $Story -Name "supporting_articles")) {
-        $headline = Get-ObjectValue -Object $support -Name "headline"
-        if ($headline) { [string]$headline }
-      }
-    )
+  $validatedFacts = New-Object System.Collections.Generic.List[string]
+
+  foreach ($support in @(Get-ObjectValue -Object $Story -Name "supporting_articles")) {
+    $headline = [string](Get-ObjectValue -Object $support -Name "headline")
+    if ([string]::IsNullOrWhiteSpace($headline)) { continue }
+
+    $matchedRecord = if ($aiReadyRecords.Count -gt 0) { Find-AiReadyRecordByTitle -AiReadyRecords @($aiReadyRecords) -Title $headline } else { $null }
+    if ($AnalysisJson) {
+      $validation = Get-SupportingArticleValidation -Narrative $Story -Support $support -MatchedRecord $matchedRecord
+      if (-not [bool](Get-ObjectValue -Object $validation -Name "validated")) { continue }
+    }
+
+    $validatedFacts.Add($headline)
   }
+
+  if ($validatedFacts.Count -eq 0 -and -not $AnalysisJson) {
+    foreach ($fact in @(Get-ObjectValue -Object $Story -Name "shared_facts")) {
+      if ($fact) { $validatedFacts.Add([string]$fact) }
+    }
+  }
+
   $bulletLines = @(
-    foreach ($fact in @($facts | Select-Object -Unique -First 4)) {
+    foreach ($fact in @($validatedFacts.ToArray() | Select-Object -Unique -First 4)) {
       "- $fact"
     }
   )
@@ -1258,7 +1299,7 @@ function Repair-AiTopStoryKeyDevelopments {
     }
     if ($end -le $start) { continue }
     $block = $result.Substring($start, $end - $start)
-    $bullets = (Get-ValidatedStoryBulletLines -Story $story) -join "`n"
+    $bullets = (Get-ValidatedStoryBulletLines -Story $story -AnalysisJson $AnalysisJson) -join "`n"
     $updatedBlock = [regex]::Replace(
       $block,
       "(?is)(Key Developments:\s*)(.*?)(?=\r?\n\s*Why It Matters:)",

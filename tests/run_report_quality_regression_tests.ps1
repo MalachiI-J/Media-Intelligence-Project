@@ -473,6 +473,53 @@ $historicalNotRetainedValidation = Test-FinalNarrativeIntegrity `
   -FinalMarkdown "# 1. Executive Summary`nValidated summary text explains the retained report body without promoting rejected narrative labels. It contains enough detail to pass the length guard and focuses on active evidence only.`n`n# 2. Top Story Today`nStory 1: Active validated story. The body contains enough evidence-focused text to pass the length guard without using rejected narrative labels as active stories.`n`n# 4. What Changed Since Yesterday`n`n- Declining / not retained narratives: Consumer spending and retail outlook`n`n| Status | Narrative | Note |`n| --- | --- | --- |`n| Fading / not retained | Consumer spending and retail outlook | Present in the prior archive but not retained as a validated or emerging narrative today. |`n`n# 10. Appendix`n"
 Assert-True -Condition ([bool]$historicalNotRetainedValidation.passed) -Message "Historical not-retained narrative mention caused a false rejected-story validation failure."
 
+$keyDevelopmentDebugPath = Join-Path -Path ([System.IO.Path]::GetTempPath()) -ChildPath "key_development_rejected_candidate_regression.csv"
+try {
+  @(
+    [pscustomobject][ordered]@{
+      story_name = "Energy and Oil Market Volatility"
+      key_development = "Rejected mismatch article should stay out of final key developments"
+      source_article = "Rejected mismatch article should stay out of final key developments"
+      matched_entities = ""
+      matched_topics = ""
+      matched_frames = "Political"
+      validated_true_false = "False"
+      validation_reason = "Entity/topic mismatch"
+    },
+    [pscustomobject][ordered]@{
+      story_name = "Energy and Oil Market Volatility"
+      key_development = "Validated Iran-Hormuz agreement detail"
+      source_article = "Validated Iran-Hormuz agreement detail"
+      matched_entities = "Iran; Hormuz"
+      matched_topics = "Energy"
+      matched_frames = "Diplomatic; Energy"
+      validated_true_false = "True"
+      validation_reason = "Matched validated supporting article."
+    }
+  ) | Export-Csv -LiteralPath $keyDevelopmentDebugPath -NoTypeInformation -Encoding UTF8
+
+  $keyDevelopmentValidationAnalysis = [pscustomobject][ordered]@{
+    top_story_narratives = @(
+      [pscustomobject][ordered]@{
+        narrative = "Energy and Oil Market Volatility"
+        cluster_confidence = "High"
+        contamination_rate = 0
+        validated_records_count = 1
+      }
+    )
+    rejected_stories = @()
+    narrative_integrity = [pscustomobject][ordered]@{ story_rows = @(); boilerplate_remaining_count = 0 }
+  }
+  $keyDevelopmentValidation = Test-FinalNarrativeIntegrity `
+    -AnalysisJson $keyDevelopmentValidationAnalysis `
+    -FinalMarkdown "# 1. Executive Summary`nValidated summary text explains the retained report body with enough detail to satisfy the section length guard. It focuses only on active validated evidence and avoids rejected key-development candidates.`n`n# 2. Top Story Today`n## Story 1: Energy and Oil Market Volatility`nSummary:`nValidated body text is long enough to satisfy the top-story length guard and describes only retained evidence.`n`nKey Developments:`n- Validated Iran-Hormuz agreement detail`n`nWhy It Matters:`nThis story remains grounded in the validated source bullet rather than the rejected candidate.`n`n# 10. Appendix`n" `
+    -KeyDevelopmentDebugPath $keyDevelopmentDebugPath
+  Assert-True -Condition ([bool]$keyDevelopmentValidation.passed) -Message "Rejected key-development debug candidate caused a false final-report validation failure after it was removed from Markdown."
+}
+finally {
+  Remove-Item -LiteralPath $keyDevelopmentDebugPath -Force -ErrorAction SilentlyContinue
+}
+
 $fedMisclassified = [pscustomobject][ordered]@{
   title = "Fed Beige Book shows consumers pulling back as inflation pressures remain"
   source = "CNBC"
@@ -1256,6 +1303,25 @@ Assert-True -Condition ($authorityTraceRows.Count -eq 1) -Message "Authority tra
 Assert-NotMatches -Text (($authorityTraceRows | ForEach-Object { [string](Get-ObjectValue -Object $_ -Name "evidence_article") }) -join "`n") -Pattern "gas prices" -Message "Authority trace map included a downgraded false rescue article."
 $authorityLaneCheck = New-LaneConsistencyCheck -AnalysisJson ([pscustomobject][ordered]@{ final_narrative_authority = $authorityState })
 Assert-True -Condition ([bool](Get-ObjectValue -Object $authorityLaneCheck -Name "counts_match")) -Message "Lane consistency check did not defer to Narrative Authority counts."
+
+$multiEntitySupportDistance = [pscustomobject][ordered]@{
+  distance_score = 25
+  entity_overlap = @("Jay Clayton", "Senate Hearing")
+  country_overlap = @()
+  frame_overlap = @()
+  event_type_overlap = $false
+  overlap_dimensions = 1
+}
+Assert-True -Condition (Test-NarrativeAuthoritySupportDistance -Distance $multiEntitySupportDistance) -Message "Multi-entity supporting evidence should satisfy the authority rescue policy."
+$looseSingleEntityDistance = [pscustomobject][ordered]@{
+  distance_score = 25
+  entity_overlap = @("Trump")
+  country_overlap = @("United States")
+  frame_overlap = @()
+  event_type_overlap = $false
+  overlap_dimensions = 1
+}
+Assert-True -Condition (-not (Test-NarrativeAuthoritySupportDistance -Distance $looseSingleEntityDistance)) -Message "Loose single-entity overlap should not satisfy the authority rescue policy."
 
 $weakAuthorityState = New-NarrativeAuthorityState `
   -ReportDate "2026-06-11" `

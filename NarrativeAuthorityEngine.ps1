@@ -1,4 +1,4 @@
-﻿<#
+<#
 Narrative Authority Engine
 
 Builds the final court-of-record object for narratives and article evidence. The
@@ -67,7 +67,9 @@ function Test-WeakNarrativeOverlapToken {
   param([AllowNull()][string] $Token)
 
   if ([string]::IsNullOrWhiteSpace($Token)) { return $true }
-  return ([string]$Token -match "(?i)^(trump|biden|iran|israel|russia|ukraine|war|oil|gas|government|president|officials|market|markets|security)$")
+  $clean = ([string]$Token).Trim()
+  if ($clean.Length -le 2) { return $true }
+  return ($clean -match "(?i)^(trump|biden|iran|israel|russia|ukraine|war|oil|gas|government|president|officials|market|markets|security|attorney|official|we|you|they)$")
 }
 
 function Get-NarrativeAuthorityEventType {
@@ -146,6 +148,27 @@ function Get-NarrativeAuthorityDistance {
   }
 }
 
+function Test-NarrativeAuthoritySupportDistance {
+  param([AllowNull()][object] $Distance)
+
+  if ($null -eq $Distance) { return $false }
+  $score = [double](Get-ObjectNumber -Object $Distance -Names @("distance_score"))
+  $dimensions = [int](Get-ObjectNumber -Object $Distance -Names @("overlap_dimensions"))
+  $entityOverlapCount = @((Get-ObjectValue -Object $Distance -Name "entity_overlap") | Where-Object { -not (Test-WeakNarrativeOverlapToken ([string]$_)) }).Count
+  $countryOverlapCount = @((Get-ObjectValue -Object $Distance -Name "country_overlap") | Where-Object { $_ }).Count
+  $frameOverlapCount = @((Get-ObjectValue -Object $Distance -Name "frame_overlap") | Where-Object { $_ }).Count
+  $eventOverlap = [bool](Get-ObjectValue -Object $Distance -Name "event_type_overlap")
+
+  # Supporting Evidence is allowed when it has broad distance support OR a strong
+  # entity bridge. This matches the rescue policy used upstream: multi-entity
+  # support can validate a secondary narrative without meeting the stricter Core
+  # Evidence event/frame bar.
+  return (
+    ($score -ge 60 -and $dimensions -ge 3) -or
+    ($entityOverlapCount -ge 2) -or
+    ($eventOverlap -and $frameOverlapCount -gt 0)
+  )
+}
 function Resolve-NarrativeAuthorityFinalTitle {
   param(
     [AllowNull()][string] $CanonicalTitle,
@@ -275,7 +298,7 @@ function New-NarrativeAuthorityState {
     $rescueApplied = ([string](Get-ObjectValue -Object $row -Name "promotion_result") -match "(?i)rescued" -or $role -eq "Supporting Evidence")
     if ($finalNarrativeId) {
       $distance = Get-NarrativeAuthorityDistance -Article $row -Narrative $narrativeById[$finalNarrativeId]
-      $passesSupport = ([double]$distance.distance_score -ge 60 -and [int]$distance.overlap_dimensions -ge 3)
+      $passesSupport = Test-NarrativeAuthoritySupportDistance -Distance $distance
       $passesCore = ([double]$distance.distance_score -ge 75 -and $distance.frame_overlap.Count -gt 0 -and [bool]$distance.event_type_overlap)
       if ($role -eq "Core Evidence" -and -not $passesCore) {
         $role = if ($passesSupport) { "Supporting Evidence" } else { "Watchlist" }
@@ -398,8 +421,8 @@ function Validate-NarrativeAuthorityState {
       $narrative = @($narratives | Where-Object { [string](Get-ObjectValue -Object $_ -Name "narrative_id") -eq $narrativeId } | Select-Object -First 1)
       if ($narrative.Count -gt 0) {
         $distance = Get-NarrativeAuthorityDistance -Article $a -Narrative $narrative[0]
-        if ([double]$distance.distance_score -lt 60 -or [int]$distance.overlap_dimensions -lt 3) {
-          $failures.Add([pscustomobject][ordered]@{ scope="Article"; item=$title; check="Rescue distance"; failure="Rescue applied without 60+ distance and 3 overlap dimensions." })
+        if (-not (Test-NarrativeAuthoritySupportDistance -Distance $distance)) {
+          $failures.Add([pscustomobject][ordered]@{ scope="Article"; item=$title; check="Rescue distance"; failure="Rescue applied without support-distance evidence: 60+ score with 3 dimensions, 2+ entity overlaps, or event+frame overlap." })
         }
       }
     }
