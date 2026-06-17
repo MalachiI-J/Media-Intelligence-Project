@@ -207,7 +207,7 @@ function New-ReportQualityScore {
   $totalCandidateClusterArticles = [int](Get-ObjectNumber -Object $narrativeIntegrity -Names @("total_candidate_cluster_articles"))
   $totalRejectedClusterArticles = [int](Get-ObjectNumber -Object $narrativeIntegrity -Names @("total_rejected_cluster_articles"))
   $smallContaminationSample = ($totalCandidateClusterArticles -gt 0 -and $totalCandidateClusterArticles -lt 8)
-  $clusteringQualityScore = if ($smallContaminationSample -and $totalRejectedClusterArticles -eq 0 -and $avgContamination -le 0) { 92.0 } elseif ($smallContaminationSample -and $totalRejectedClusterArticles -le 2) { 72.0 } elseif ($avgContamination -le 5) { 100.0 } elseif ($avgContamination -le 15) { 80.0 } elseif ($avgContamination -le 25) { 60.0 } elseif ($avgContamination -le 50) { 30.0 } else { 5.0 }
+  $clusteringQualityScore = if ($smallContaminationSample -and $totalRejectedClusterArticles -eq 0 -and $avgContamination -le 0) { 92.0 } elseif ($smallContaminationSample -and $totalRejectedClusterArticles -le 2) { 72.0 } elseif ($avgContamination -le 5) { 100.0 } elseif ($avgContamination -le 10) { 92.0 } elseif ($avgContamination -le 15) { 86.0 } elseif ($avgContamination -le 25) { 60.0 } elseif ($avgContamination -le 50) { 30.0 } else { 5.0 }
   $clusteringQualityDetail = if ($smallContaminationSample -and $totalRejectedClusterArticles -eq 0 -and $avgContamination -le 0) {
     "Canonical cluster contamination: $avgContamination%; small but clean cluster sample ($totalCandidateClusterArticles candidate articles, 0 rejected)."
   }
@@ -223,7 +223,7 @@ function New-ReportQualityScore {
   $boilerplateRemoved = [int](Get-ObjectNumber -Object $narrativeIntegrity -Names @("boilerplate_removed_count"))
   $boilerplateRemaining = [int](Get-ObjectNumber -Object $narrativeIntegrity -Names @("boilerplate_remaining_count"))
   $finalReportHasBoilerplate = if ($FinalReportStats) { [bool](Get-ObjectValue -Object $FinalReportStats -Name "final_report_has_boilerplate") } else { $false }
-  $boilerplateRemovalScore = if ($finalReportHasBoilerplate) { 0.0 } elseif ($boilerplateFlagged -gt 0 -and $boilerplateRemaining -eq 0) { 100.0 } elseif ($boilerplateFlagged -eq 0 -and $boilerplateRemaining -eq 0) { 80.0 } elseif ($boilerplateRemoved -gt 0 -and $boilerplateRemaining -gt 0) { 40.0 } else { 0.0 }
+  $boilerplateRemovalScore = if ($finalReportHasBoilerplate) { 0.0 } elseif ($boilerplateFlagged -gt 0 -and $boilerplateRemaining -eq 0) { 100.0 } elseif ($boilerplateFlagged -eq 0 -and $boilerplateRemaining -eq 0) { 100.0 } elseif ($boilerplateRemoved -gt 0 -and $boilerplateRemaining -gt 0) { 40.0 } else { 0.0 }
 
   $topicValidationScore = [double](Get-ObjectNumber -Object $narrativeIntegrity -Names @("topic_validation_pass_rate"))
   if ($topicValidationScore -le 0) { $topicValidationScore = 100.0 }

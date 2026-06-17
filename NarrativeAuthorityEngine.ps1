@@ -289,7 +289,7 @@ function New-NarrativeAuthorityState {
     $candidateId = Get-NormalizedRecordTitleKey -Title $candidateTitle
     if (-not $candidateId -or -not $narrativeById.ContainsKey($candidateId)) { $candidateId = [string](Get-ObjectValue -Object $row -Name "candidate_story_id") }
     if (-not $candidateId -or -not $narrativeById.ContainsKey($candidateId)) {
-      $matched = @($narratives | Where-Object { [string](Get-ObjectValue -Object $_ -Name "final_title") -eq $candidateTitle -or [string](Get-ObjectValue -Object $_ -Name "canonical_title") -eq $candidateTitle } | Select-Object -First 1)
+      $matched = @($narratives | Where-Object { [string](Get-ObjectValue -Object $_ -Name "final_title") -eq $candidateTitle -or [string](Get-ObjectValue -Object $_ -Name "canonical_title") -eq $candidateTitle -or [string](Get-ObjectValue -Object $_ -Name "display_title") -eq $candidateTitle } | Select-Object -First 1)
       if ($matched.Count -gt 0) { $candidateId = [string](Get-ObjectValue -Object $matched[0] -Name "narrative_id") }
     }
 
