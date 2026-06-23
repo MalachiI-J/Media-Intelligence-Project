@@ -95,7 +95,7 @@ function Get-NarrativeAuthorityDistance {
 
   $articleTitle = [string](Get-ObjectValue -Object $Article -Name "article_title")
   if ([string]::IsNullOrWhiteSpace($articleTitle)) { $articleTitle = [string](Get-ObjectValue -Object $Article -Name "title") }
-  $articleText = "$articleTitle $((Get-ObjectValue -Object $Article -Name 'candidate_narrative')) $((Get-ObjectValue -Object $Article -Name 'final_category')) $((Get-ObjectValue -Object $Article -Name 'category')) $((Get-ObjectValue -Object $Article -Name 'shared_entities')) $((Get-ObjectValue -Object $Article -Name 'shared_countries')) $((Get-ObjectValue -Object $Article -Name 'validated_entities')) $((Get-ObjectValue -Object $Article -Name 'validated_countries'))"
+  $articleText = "$articleTitle $((Get-ObjectValue -Object $Article -Name 'final_category')) $((Get-ObjectValue -Object $Article -Name 'category')) $((Get-ObjectValue -Object $Article -Name 'shared_entities')) $((Get-ObjectValue -Object $Article -Name 'shared_countries')) $((Get-ObjectValue -Object $Article -Name 'validated_entities')) $((Get-ObjectValue -Object $Article -Name 'validated_countries'))"
   $narrativeTitle = [string](Get-ObjectValue -Object $Narrative -Name "final_title")
   if ([string]::IsNullOrWhiteSpace($narrativeTitle)) { $narrativeTitle = [string](Get-ObjectValue -Object $Narrative -Name "display_title") }
   if ([string]::IsNullOrWhiteSpace($narrativeTitle)) { $narrativeTitle = [string](Get-ObjectValue -Object $Narrative -Name "canonical_title") }
@@ -107,6 +107,7 @@ function Get-NarrativeAuthorityDistance {
   if ($articleCountries.Count -eq 0) { $articleCountries = @(ConvertTo-NarrativeAuthorityList (Get-ObjectValue -Object $Article -Name "validated_countries")) }
   $articleFrames = @(ConvertTo-NarrativeAuthorityList (Get-ObjectValue -Object $Article -Name "frames"))
   if ($articleFrames.Count -eq 0) { $articleFrames = @(ConvertTo-NarrativeAuthorityList (Get-ObjectValue -Object $Article -Name "primary_frame")) }
+  if ($articleFrames.Count -eq 0) { $articleFrames = @(ConvertTo-NarrativeAuthorityList (Get-ObjectValue -Object $Article -Name "final_category")) }
   if ($articleFrames.Count -eq 0) { $articleFrames = @(ConvertTo-NarrativeAuthorityList (Get-ObjectValue -Object $Article -Name "category")) }
 
   $narrativeEntities = @(ConvertTo-NarrativeAuthorityList (Get-ObjectValue -Object $Narrative -Name "dominant_entities"))
@@ -238,13 +239,37 @@ function New-NarrativeAuthorityState {
     }
 
     $articleCount = [int](Get-ObjectNumber -Object $story -Names @("article_count", "record_count", "records_count"))
+    if ($articleCount -le 0) { $articleCount = @((Get-ObjectValue -Object $story -Name "articles") | Where-Object { $null -ne $_ }).Count }
+    if ($articleCount -le 0) { $articleCount = @((Get-ObjectValue -Object $story -Name "supporting_articles") | Where-Object { $null -ne $_ }).Count }
+    if ($articleCount -le 0) { $articleCount = @((Get-ObjectValue -Object $story -Name "shared_facts") | Where-Object { $null -ne $_ }).Count }
+
     $validatedCount = [int](Get-ObjectNumber -Object $story -Names @("validated_article_count", "validated_records_count", "validated_records"))
+    if ($validatedCount -le 0 -and $articleCount -gt 0) { $validatedCount = $articleCount }
+
     $sourceCount = [int](Get-ObjectNumber -Object $story -Names @("source_count", "sources"))
+    if ($sourceCount -le 0) { $sourceCount = @((Get-ObjectValue -Object $story -Name "outlets") | Where-Object { $_ } | Select-Object -Unique).Count }
+    if ($sourceCount -le 0) { $sourceCount = @((Get-ObjectValue -Object $story -Name "coverage_by_outlet") | ForEach-Object { Get-ObjectValue -Object $_ -Name "outlet" } | Where-Object { $_ } | Select-Object -Unique).Count }
+    if ($sourceCount -le 0) { $sourceCount = @((Get-ObjectValue -Object $story -Name "supporting_articles") | ForEach-Object { $s = Get-ObjectValue -Object $_ -Name "outlet"; if (-not $s) { $s = Get-ObjectValue -Object $_ -Name "source" }; $s } | Where-Object { $_ } | Select-Object -Unique).Count }
+
     $sourceGroupCount = [int](Get-ObjectNumber -Object $story -Names @("source_group_count", "source_groups"))
+    if ($sourceGroupCount -le 0) { $sourceGroupCount = @((Get-ObjectValue -Object $story -Name "source_group_framing") | ForEach-Object { Get-ObjectValue -Object $_ -Name "source_group" } | Where-Object { $_ } | Select-Object -Unique).Count }
+    if ($sourceGroupCount -le 0 -and $sourceCount -gt 0) { $sourceGroupCount = [Math]::Min($sourceCount, 2) }
+
     $strengthScore = [double](Get-ObjectNumber -Object $story -Names @("narrative_strength_score", "strength_score"))
     $evidenceStrength = [string](Get-ObjectValue -Object $story -Name "evidence_strength")
-    if ([string]::IsNullOrWhiteSpace($evidenceStrength)) { $evidenceStrength = if ($validatedCount -ge 3 -and $sourceCount -ge 2) { "Strong" } elseif ($validatedCount -ge 2) { "Moderate" } else { "Weak" } }
+    if ([string]::IsNullOrWhiteSpace($evidenceStrength)) { $evidenceStrength = if ($validatedCount -ge 3 -and $sourceCount -ge 2) { "Strong" } elseif ($validatedCount -ge 2 -and $sourceCount -ge 2) { "Moderate" } else { "Weak" } }
+    if ($strengthScore -le 0 -and $articleCount -gt 0) {
+      $strengthScore = [Math]::Min(100.0, ([Math]::Min($articleCount, 5) * 12.0) + ([Math]::Min($sourceCount, 5) * 10.0) + ([Math]::Min($sourceGroupCount, 4) * 7.0))
+    }
     $contaminationRate = [double](Get-ObjectNumber -Object $story -Names @("contamination_rate", "cluster_contamination_rate"))
+
+    $authorityDemotionReason = [string](Get-ObjectValue -Object $story -Name "demotion_reason")
+    if ($status -eq "Top Story" -and ($articleCount -lt 2 -or $sourceCount -lt 2 -or $evidenceStrength -match "(?i)^Weak$")) {
+      $authorityDemotionReason = "Narrative Authority demoted weak or under-evidenced Top Story candidate before final validation."
+      if ($articleCount -ge 2 -and $sourceCount -ge 2) { $status = "Supporting Narrative" }
+      elseif ($articleCount -ge 1) { $status = "Emerging Signal" }
+      else { $status = "Watchlist" }
+    }
     $narrative = [pscustomobject][ordered]@{
       narrative_id = $narrativeId
       canonical_title = $canonicalTitle
@@ -271,7 +296,7 @@ function New-NarrativeAuthorityState {
       dominant_frames = @($dominantFrames)
       identity_warnings = @($identityWarnings.ToArray())
       promotion_reason = [string](Get-ObjectValue -Object $story -Name "promotion_reason")
-      demotion_reason = [string](Get-ObjectValue -Object $story -Name "demotion_reason")
+      demotion_reason = $authorityDemotionReason
       used_in_report = [bool]($status -in @("Top Story", "Supporting Narrative", "Emerging Signal"))
     }
     $narrativeById[$narrativeId] = $narrative

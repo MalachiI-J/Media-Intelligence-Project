@@ -1322,6 +1322,25 @@ Assert-NotMatches -Text (($authorityTraceRows | ForEach-Object { [string](Get-Ob
 $authorityLaneCheck = New-LaneConsistencyCheck -AnalysisJson ([pscustomobject][ordered]@{ final_narrative_authority = $authorityState })
 Assert-True -Condition ([bool](Get-ObjectValue -Object $authorityLaneCheck -Name "counts_match")) -Message "Lane consistency check did not defer to Narrative Authority counts."
 
+$malformedAiTopStoryState = New-NarrativeAuthorityState `
+  -ReportDate "2026-06-23" `
+  -AnalysisJson ([pscustomobject][ordered]@{}) `
+  -FinalNarrativeState ([pscustomobject][ordered]@{ top_story_narratives = @([pscustomobject][ordered]@{ topic = "World"; narrative_label = "Iran-US ceasefire and nuclear diplomacy"; story_cluster = "Iran-US ceasefire and nuclear diplomacy"; articles = @("AP report", "Reuters report"); outlets = @("AP", "Reuters"); source_group_framing = @([pscustomobject][ordered]@{ source_group = "AP/Reuters" }) }); supporting_narratives = @(); emerging_signals = @(); watchlist = @(); orphan_monitoring = @(); rejected = @() }) `
+  -EvidenceUtilizationRows @() `
+  -FinalArticleClassificationRows @()
+$malformedAiTopStory = @((Get-ObjectValue -Object $malformedAiTopStoryState -Name "narratives") | Select-Object -First 1)[0]
+Assert-NotMatches -Text ([string](Get-ObjectValue -Object $malformedAiTopStory -Name "final_title")) -Pattern "^World$" -Message "Malformed AI top-story object fell back to a generic topic title."
+Assert-True -Condition ([int](Get-ObjectValue -Object $malformedAiTopStory -Name "article_count") -ge 2) -Message "Malformed AI top-story object did not infer article count from its article list."
+Assert-True -Condition ([int](Get-ObjectValue -Object $malformedAiTopStory -Name "source_count") -ge 2) -Message "Malformed AI top-story object did not infer source count from outlets."
+Assert-True -Condition ([bool](Get-ObjectValue -Object (Get-ObjectValue -Object $malformedAiTopStoryState -Name "validation") -Name "passed")) -Message "Malformed but evidence-bearing top-story object failed Narrative Authority validation."
+
+$finalCategoryRescueValidation = Validate-NarrativeAuthorityState -State ([pscustomobject][ordered]@{
+    narratives = @([pscustomobject][ordered]@{ narrative_id = "oil"; final_title = "Oil Supply and Energy Market Volatility"; canonical_title = "Oil Supply and Energy Market Volatility"; display_title = "Oil Supply and Energy Market Volatility"; status = "Supporting Narrative"; lane = "Supporting Narrative"; article_count = 2; source_count = 2; evidence_strength = "Moderate"; dominant_entities = @("Iran"); dominant_countries = @(); dominant_frames = @("Energy", "Market") })
+    articles = @([pscustomobject][ordered]@{ article_id = "oil-a1"; title = "Strait of Hormuz shipping problem affects oil market risk"; article_role = "Supporting Evidence"; used_in_report = $true; final_narrative_id = "oil"; rescue_applied = $true; final_category = "Energy market volatility"; validated_entities = @("Iran"); validated_countries = @("Iran"); validated_frames = @() })
+    counts = [pscustomobject][ordered]@{ top_story_count = 0 }
+  })
+Assert-True -Condition ([bool](Get-ObjectValue -Object $finalCategoryRescueValidation -Name "passed")) -Message "Rescue validation ignored final_category when frames/category fields were absent."
+
 $multiEntitySupportDistance = [pscustomobject][ordered]@{
   distance_score = 25
   entity_overlap = @("Jay Clayton", "Senate Hearing")
@@ -1347,7 +1366,9 @@ $weakAuthorityState = New-NarrativeAuthorityState `
   -FinalNarrativeState ([pscustomobject][ordered]@{ top_story_narratives = @([pscustomobject][ordered]@{ canonical_story_name = "Single-source weak signal"; display_title = "Single-source weak signal"; narrative = "Single-source weak signal"; article_count = 1; validated_records_count = 1; source_count = 1; source_group_count = 1; narrative_strength_score = 52; evidence_strength = "Weak"; contamination_rate = 0 }); supporting_narratives = @(); emerging_signals = @(); watchlist = @(); orphan_monitoring = @(); rejected = @() }) `
   -EvidenceUtilizationRows @() `
   -FinalArticleClassificationRows @()
-Assert-True -Condition (-not [bool](Get-ObjectValue -Object (Get-ObjectValue -Object $weakAuthorityState -Name "validation") -Name "passed")) -Message "A 1 article / 1 source / weak-evidence narrative was allowed as Top Story."
+$weakAuthorityNarrative = @((Get-ObjectValue -Object $weakAuthorityState -Name "narratives") | Select-Object -First 1)[0]
+Assert-True -Condition ([string](Get-ObjectValue -Object $weakAuthorityNarrative -Name "status") -ne "Top Story") -Message "A 1 article / 1 source / weak-evidence narrative was allowed as Top Story."
+Assert-True -Condition ([bool](Get-ObjectValue -Object (Get-ObjectValue -Object $weakAuthorityState -Name "validation") -Name "passed")) -Message "Demoted weak top-story candidate should pass final authority validation."
 
 $coreParentValidation = Validate-NarrativeAuthorityState -State ([pscustomobject][ordered]@{
     narratives = @([pscustomobject][ordered]@{ narrative_id = "watch"; final_title = "Watchlist narrative"; status = "Watchlist"; lane = "Watchlist"; article_count = 2; source_count = 2; evidence_strength = "Moderate" })

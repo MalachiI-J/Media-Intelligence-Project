@@ -1639,7 +1639,7 @@ function Set-NarrativeIntegrityFields {
 function Get-NarrativeTitle {
   param([object] $Narrative)
 
-  foreach ($name in @("narrative", "name", "topic", "cluster_name")) {
+  foreach ($name in @("narrative", "name", "canonical_story_name", "display_title", "final_title", "narrative_label", "story_cluster", "cluster_name", "topic")) {
     $value = Get-ObjectValue -Object $Narrative -Name $name
     if ($value -and -not [string]::IsNullOrWhiteSpace([string]$value)) {
       return [string]$value
